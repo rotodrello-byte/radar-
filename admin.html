@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Адмінка радара</title>
+<style>
+  :root{color-scheme:dark;--bg:#0f1113;--panel:#16181b;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.14);
+    --text:#e6e3dc;--muted:#8a8d92;--accent:#cdb68a;--bad:#d9958d;--ok:#8fbf9a}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 Inter,"Segoe UI",system-ui,sans-serif;padding:16px}
+  main{max-width:760px;margin:0 auto}
+  header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 14px}
+  h1{font-size:19px;font-weight:600;margin:0;flex:1}
+  .box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  input,textarea,select{padding:10px;border-radius:8px;border:1px solid var(--line2);background:#101214;color:var(--text);font:inherit}
+  textarea{width:100%;resize:vertical;min-height:60px}
+  input:focus,textarea:focus{outline:none;border-color:var(--accent)}
+  button,a.btn{padding:9px 13px;border-radius:8px;border:1px solid var(--line2);background:#1c1f23;color:var(--text);font:inherit;cursor:pointer;text-decoration:none;white-space:nowrap}
+  button:hover,a.btn:hover{border-color:rgba(255,255,255,.28)}
+  button.primary{background:var(--accent);border:0;color:#1a1713;font-weight:600}
+  button.okb{color:var(--ok);border-color:rgba(143,191,154,.45)}
+  button.danger{color:var(--bad)}
+  button.sm{padding:6px 10px;font-size:13px}
+  code{font:600 14px ui-monospace,Consolas,monospace;letter-spacing:.5px;overflow-wrap:anywhere}
+  .tabs{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}
+  .tab{padding:9px 14px;border-radius:999px;background:transparent;border:1px solid var(--line2);color:var(--muted)}
+  .tab.on{background:#1f2328;color:var(--text);border-color:rgba(205,182,138,.6)}
+  .badge{display:inline-block;min-width:18px;padding:0 6px;margin-left:6px;border-radius:999px;background:var(--accent);color:#1a1713;font-size:12px;font-weight:700;text-align:center}
+  .badge:empty{display:none}
+  .item{padding:12px 0;border-bottom:1px solid var(--line)}
+  .item:last-child{border-bottom:0}
+  .item-top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap}
+  .muted{color:var(--muted);font-size:12.5px}
+  .name{font-weight:600}
+  .pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;border:1px solid var(--line2);color:var(--muted);margin-left:6px}
+  .pill.new{color:var(--accent);border-color:rgba(205,182,138,.5)}
+  .pill.ok{color:var(--ok);border-color:rgba(143,191,154,.45)}
+  .pill.bad{color:var(--bad);border-color:rgba(217,149,141,.45)}
+  .on-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#61656b;margin-right:6px;vertical-align:1px}
+  .on-dot.live{background:#58c27d;box-shadow:0 0 0 3px rgba(88,194,125,.18)}
+  .txt{white-space:pre-wrap;margin:8px 0;overflow-wrap:anywhere}
+  .imgs{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+  .imgs img{width:110px;height:80px;object-fit:cover;border-radius:8px;border:1px solid var(--line2);cursor:zoom-in;background:#101214}
+  details{margin:6px 0}
+  summary{cursor:pointer;color:var(--muted);font-size:12.5px}
+  .diag{font:12px/1.5 ui-monospace,Consolas,monospace;color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere;margin-top:6px}
+  .reply{margin-top:8px;padding:8px 10px;border-left:2px solid var(--accent);background:#101214;border-radius:0 8px 8px 0;white-space:pre-wrap}
+  .stats{display:flex;gap:16px;flex-wrap:wrap}
+  .stat b{font-size:20px;display:block}
+  #msg{color:var(--bad);min-height:20px;margin-bottom:8px}
+  #zoom{position:fixed;inset:0;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;padding:16px;z-index:9}
+  #zoom img{max-width:100%;max-height:100%;border-radius:8px}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Адмінка радара</h1>
+    <a class="btn" href="/" id="to-radar" hidden>Відкрити радар</a>
+    <button id="out" hidden>Вийти</button>
+  </header>
+  <div id="msg" role="alert"></div>
+
+  <form id="login" class="box row" hidden>
+    <input id="pwd" type="password" placeholder="Пароль власника (ADMIN_CODE)" style="flex:1;min-width:200px" required>
+    <button class="primary" type="submit">Увійти</button>
+  </form>
+
+  <div id="panel" hidden>
+    <div class="box stats">
+      <div class="stat"><b id="s-online">0</b><span class="muted">онлайн зараз</span></div>
+      <div class="stat"><b id="s-testers">0</b><span class="muted">тестерів з доступом</span></div>
+      <div class="stat"><b id="s-req">0</b><span class="muted">заявок чекає</span></div>
+      <div class="stat"><b id="s-sup">0</b><span class="muted">відкритих звернень</span></div>
+    </div>
+
+    <nav class="tabs">
+      <button class="tab on" data-tab="req">Заявки<span class="badge" id="b-req"></span></button>
+      <button class="tab" data-tab="testers">Тестери</button>
+      <button class="tab" data-tab="sup">Підтримка<span class="badge" id="b-sup"></span></button>
+    </nav>
+
+    <!-- ЗАЯВКИ -->
+    <section id="t-req">
+      <div class="box">
+        <div class="row" style="justify-content:space-between">
+          <span class="muted">Людина натискає «Запросити доступ» на сторінці входу. Схвалите — вона увійде на своєму пристрої сама.</span>
+          <label class="muted"><input type="checkbox" id="req-all"> показати розглянуті</label>
+        </div>
+        <div id="req-list"></div>
+      </div>
+    </section>
+
+    <!-- ТЕСТЕРИ -->
+    <section id="t-testers" hidden>
+      <div class="box row">
+        <input id="label" placeholder="Ім’я тестера (необов’язково)" maxlength="40" style="flex:1;min-width:160px">
+        <input id="count" type="number" min="1" max="50" value="1" style="width:80px" aria-label="Кількість">
+        <button class="primary" id="make">Створити ключ</button>
+      </div>
+      <div class="box">
+        <div class="row" style="justify-content:space-between;margin-bottom:4px">
+          <span class="muted" id="store"></span>
+          <select id="t-filter">
+            <option value="all">Усі ключі</option>
+            <option value="used">Активні тестери</option>
+            <option value="online">Онлайн</option>
+            <option value="new">Не використані</option>
+            <option value="revoked">Відкликані</option>
+          </select>
+        </div>
+        <input id="t-search" placeholder="Пошук за іменем / контактом" style="width:100%;margin:6px 0 4px">
+        <div id="list"></div>
+      </div>
+    </section>
+
+    <!-- ПІДТРИМКА -->
+    <section id="t-sup" hidden>
+      <div class="box">
+        <div class="row" style="justify-content:space-between">
+          <span class="muted">Баги, пропозиції й питання від тестерів. Скриншоти також лежать у «Збережених повідомленнях» Telegram.</span>
+          <select id="sup-filter">
+            <option value="open">Відкриті</option>
+            <option value="all">Усі</option>
+            <option value="done">Закриті</option>
+          </select>
+        </div>
+        <div id="sup-list"></div>
+      </div>
+    </section>
+  </div>
+</main>
+<div id="zoom" hidden><img alt=""></div>
+<script>
+const $ = id => document.getElementById(id);
+async function api(url, body) {
+  const r = await fetch(url, body === undefined ? { cache: 'no-store' } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  let d = {};
+  try { d = await r.json(); } catch (_) {}
+  d.status = r.status;
+  return d;
+}
+function el(tag, text, cls) { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; }
+function btn(text, cls, fn) { const b = el('button', text, (cls || '') + ' sm'); b.type = 'button'; b.onclick = fn; return b; }
+const fmt = ts => ts ? new Date(ts * 1000).toLocaleString('uk-UA', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+function ago(ts) {
+  if (!ts) return 'не заходив після перезапуску сервера';
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 90) return 'щойно';
+  if (s < 3600) return Math.round(s / 60) + ' хв тому';
+  if (s < 86400) return Math.round(s / 3600) + ' год тому';
+  return fmt(ts);
+}
+function say(t) { $('msg').textContent = t || ''; }
+async function copy(text, b) { try { await navigator.clipboard.writeText(text); b.textContent = 'Скопійовано'; } catch (_) { prompt('Скопіюйте:', text); } }
+
+let tab = 'req', codes = [], reqs = [], sups = [];
+
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  tab = t.dataset.tab;
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
+  for (const s of ['req', 'testers', 'sup']) $('t-' + s).hidden = s !== tab;
+  refresh();
+});
+
+async function refresh() {
+  const d = await api('/admin/api/codes');
+  if (d.status === 401 || d.status === 403) {
+    $('login').hidden = false; $('panel').hidden = true; $('out').hidden = true; $('to-radar').hidden = true; return;
+  }
+  $('login').hidden = true; $('panel').hidden = false; $('out').hidden = false; $('to-radar').hidden = false;
+  codes = d.codes || [];
+  $('s-online').textContent = d.online || 0;
+  $('s-testers').textContent = codes.filter(c => c.status === 'used').length;
+  $('s-req').textContent = d.pending_requests || 0;
+  $('b-req').textContent = d.pending_requests || '';
+  $('store').textContent = d.store && d.store.ready ? 'Сховище: ' + d.store.store : 'Сховище ще не готове: ' + ((d.store && d.store.err) || 'підключаюся…');
+  const s = await api('/admin/api/support');
+  sups = s.items || [];
+  $('s-sup').textContent = s.open || 0;
+  $('b-sup').textContent = s.open || '';
+  if (tab === 'req') { reqs = (await api('/admin/api/requests')).requests || []; renderReqs(); }
+  if (tab === 'testers') renderTesters();
+  if (tab === 'sup') renderSup();
+}
+
+/* ── заявки ── */
+function renderReqs() {
+  const list = $('req-list'); list.textContent = '';
+  const rows = reqs.filter(r => $('req-all').checked || r.status === 'pending');
+  if (!rows.length) { list.appendChild(el('p', $('req-all').checked ? 'Заявок ще не було.' : 'Нових заявок немає.', 'muted')); return; }
+  for (const r of rows) {
+    const it = el('div', '', 'item'), top = el('div', '', 'item-top'), left = el('div'), right = el('div', '', 'row');
+    const nm = el('span', r.name, 'name');
+    left.appendChild(nm);
+    const st = { pending: ['чекає', 'new'], approved: [r.claimed ? 'увійшов ' + fmt(r.claimed) : 'схвалено, ще не увійшов', 'ok'], rejected: ['відхилено', 'bad'] }[r.status] || [r.status, ''];
+    left.appendChild(el('span', st[0], 'pill ' + st[1]));
+    left.appendChild(el('div', '📨 ' + r.contact, ''));
+    if (r.note) left.appendChild(el('div', r.note, 'txt'));
+    left.appendChild(el('div', 'Подано ' + fmt(r.ts) + (r.reason ? ' · причина: ' + r.reason : ''), 'muted'));
+    if (r.status === 'pending') {
+      right.appendChild(btn('Схвалити', 'okb', async () => {
+        const x = await api('/admin/api/requests/decide', { id: r.id, action: 'approve' });
+        say(x.ok ? '' : x.error);
+        if (x.ok && x.code) say(''), alertCode(r.name, x.code);
+        refresh();
+      }));
+      right.appendChild(btn('Відхилити', 'danger', async () => {
+        const reason = prompt('Причина (людина її побачить, можна порожньо):', '');
+        if (reason === null) return;
+        const x = await api('/admin/api/requests/decide', { id: r.id, action: 'reject', reason });
+        say(x.ok ? '' : x.error); refresh();
+      }));
+    } else {
+      right.appendChild(btn('Прибрати', '', async () => {
+        if (!confirm('Прибрати заявку зі списку? Виданий за нею ключ лишиться.')) return;
+        const x = await api('/admin/api/requests/decide', { id: r.id, action: 'delete' });
+        say(x.ok ? '' : x.error); refresh();
+      }));
+    }
+    top.append(left, right); it.appendChild(top); list.appendChild(it);
+  }
+}
+function alertCode(name, code) {
+  const box = el('div', '', 'box');
+  box.appendChild(el('div', `Заявку «${name}» схвалено. Людина увійде сама, щойно відкриє сторінку входу. Якщо треба — ось її ключ:`, 'muted'));
+  const row = el('div', '', 'row'); row.style.marginTop = '8px';
+  row.appendChild(el('code', code));
+  const b = btn('Копіювати', '', () => copy(code, b)); row.appendChild(b);
+  box.appendChild(row);
+  $('req-list').before(box);
+  setTimeout(() => box.remove(), 60000);
+}
+$('req-all').onchange = renderReqs;
+
+/* ── тестери (усі ключі — тестерські) ── */
+function renderTesters() {
+  const list = $('list'); list.textContent = '';
+  const f = $('t-filter').value, q = $('t-search').value.trim().toLowerCase();
+  const rows = codes.filter(c => (f === 'all' || (f === 'online' ? c.online : c.status === f))
+    && (!q || (c.label + ' ' + (c.contact || '') + ' ' + c.id).toLowerCase().includes(q)));
+  if (!rows.length) { list.appendChild(el('p', 'Нічого не знайдено.', 'muted')); return; }
+  for (const c of rows) {
+    const it = el('div', '', 'item'), top = el('div', '', 'item-top'), left = el('div'), right = el('div', '', 'row');
+    const head = el('div');
+    const dot = el('i', '', 'on-dot' + (c.online ? ' live' : '')); head.appendChild(dot);
+    head.appendChild(el('span', c.label || 'Без імені', 'name'));
+    const st = c.status === 'new' ? ['не використаний', 'new'] : c.status === 'used' ? ['активний', 'ok'] : ['відкликаний', 'bad'];
+    head.appendChild(el('span', st[0], 'pill ' + st[1]));
+    if (c.from_request) head.appendChild(el('span', 'за заявкою', 'pill'));
+    left.appendChild(head);
+    if (c.code) left.appendChild(el('code', c.code)); else left.appendChild(el('div', 'ключ #' + c.id, 'muted'));
+    const info = [];
+    if (c.contact) info.push('📨 ' + c.contact);
+    info.push('створено ' + fmt(c.created));
+    if (c.used) info.push('активовано ' + fmt(c.used));
+    if (c.status === 'used') info.push(c.online ? 'онлайн' : 'був ' + ago(c.last_seen));
+    const nsup = sups.filter(s => s.sid === c.id).length;
+    if (nsup) info.push('звернень: ' + nsup);
+    left.appendChild(el('div', info.join(' · '), 'muted'));
+    if (c.code) { const b = btn('Копіювати', '', () => copy(c.code, b)); right.appendChild(b); }
+    right.appendChild(btn('Ім’я', '', async () => {
+      const v = prompt('Ім’я тестера:', c.label || '');
+      if (v === null) return;
+      const x = await api('/admin/api/label', { id: c.id, label: v }); say(x.ok ? '' : x.error); refresh();
+    }));
+    if (c.status !== 'revoked') right.appendChild(btn('Відкликати', 'danger', async () => {
+      if (!confirm('Відкликати ключ «' + (c.label || c.id) + '»? Пристрій із ним одразу втратить доступ.')) return;
+      const x = await api('/admin/api/revoke', { id: c.id }); say(x.ok ? '' : x.error); refresh();
+    }));
+    top.append(left, right); it.appendChild(top); list.appendChild(it);
+  }
+}
+$('t-filter').onchange = renderTesters;
+$('t-search').oninput = renderTesters;
+$('make').onclick = async () => {
+  $('make').disabled = true;
+  const d = await api('/admin/api/create', { count: $('count').value, label: $('label').value });
+  say(d.ok ? '' : d.error);
+  $('make').disabled = false;
+  if (d.ok) $('label').value = '';
+  refresh();
+};
+
+/* ── підтримка ── */
+function renderSup() {
+  const list = $('sup-list'); list.textContent = '';
+  const f = $('sup-filter').value;
+  const rows = sups.filter(s => f === 'all' || (f === 'done' ? s.status === 'done' : s.status !== 'done'));
+  if (!rows.length) { list.appendChild(el('p', f === 'open' ? 'Відкритих звернень немає.' : 'Звернень немає.', 'muted')); return; }
+  for (const s of rows) {
+    const it = el('div', '', 'item'), top = el('div', '', 'item-top'), left = el('div'), right = el('div', '', 'row');
+    const head = el('div');
+    head.appendChild(el('span', s.kind_name, 'name'));
+    const st = { new: ['нове', 'new'], work: ['в роботі', ''], done: ['закрито', 'ok'] }[s.status] || [s.status, ''];
+    head.appendChild(el('span', st[0], 'pill ' + st[1]));
+    left.appendChild(head);
+    left.appendChild(el('div', `${s.who} · ${fmt(s.ts)}${s.contact ? ' · 📨 ' + s.contact : ''}`, 'muted'));
+    for (const [k, lbl, cls] of [['work', 'В роботу', ''], ['done', 'Закрити', 'okb'], ['new', 'Відкрити знову', '']])
+      if (s.status !== k && !(k === 'new' && s.status === 'new')) right.appendChild(btn(lbl, cls, () => upd({ id: s.id, status: k })));
+    right.appendChild(btn('Видалити', 'danger', () => { if (confirm('Видалити звернення разом зі скриншотами?')) upd({ id: s.id, delete: true }); }));
+    top.append(left, right); it.appendChild(top);
+    it.appendChild(el('div', s.text, 'txt'));
+    if (s.imgs) {
+      const g = el('div', '', 'imgs');
+      for (let i = 0; i < s.imgs; i++) {
+        const im = el('img'); im.loading = 'lazy'; im.alt = 'Скриншот ' + (i + 1);
+        im.src = `/api/support/img?t=${encodeURIComponent(s.id)}&i=${i}`;
+        im.onclick = () => { $('zoom').querySelector('img').src = im.src; $('zoom').hidden = false; };
+        g.appendChild(im);
+      }
+      it.appendChild(g);
+    }
+    if (s.diag && Object.keys(s.diag).length) {
+      const det = el('details'); det.appendChild(el('summary', 'Технічні дані'));
+      det.appendChild(el('div', Object.entries(s.diag).map(([k, v]) => k + ': ' + v).join('\n'), 'diag'));
+      it.appendChild(det);
+    }
+    if (s.reply) it.appendChild(el('div', 'Ваша відповідь (' + fmt(s.reply_ts) + '):\n' + s.reply, 'reply'));
+    const ta = el('textarea'); ta.placeholder = s.reply ? 'Змінити відповідь…' : 'Відповісти тестеру (побачить у радарі)…'; ta.maxLength = 2000;
+    const send = btn('Надіслати відповідь', 'primary', () => { if (ta.value.trim()) upd({ id: s.id, reply: ta.value, status: s.status === 'new' ? 'work' : s.status }); });
+    const wrap = el('div'); wrap.style.marginTop = '8px'; wrap.append(ta, send); send.style.marginTop = '6px';
+    it.appendChild(wrap);
+    list.appendChild(it);
+  }
+}
+async function upd(body) { const x = await api('/admin/api/support/update', body); say(x.ok ? '' : x.error); refresh(); }
+$('sup-filter').onchange = renderSup;
+$('zoom').onclick = () => { $('zoom').hidden = true; };
+
+$('login').addEventListener('submit', async e => {
+  e.preventDefault();
+  const d = await api('/admin/login', { password: $('pwd').value });
+  say(d.ok ? '' : d.error);
+  if (d.ok) { $('pwd').value = ''; refresh(); }
+});
+$('out').onclick = async () => { await api('/api/logout', {}); refresh(); };
+refresh();
+setInterval(() => { if (!document.hidden && !document.activeElement.matches('textarea,input')) refresh(); }, 30000);
+</script>
+</body>
+</html>

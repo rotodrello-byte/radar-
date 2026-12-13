@@ -1,0 +1,22 @@
+{
+  "name": "radar-launcher",
+  "version": "1.0.0",
+  "description": "Desktop-обгортка для Радара цілей",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win --mac --linux"
+  },
+  "devDependencies": {
+    "electron": "^31.0.0",
+    "electron-builder": "^24.13.0"
+  },
+  "build": {
+    "appId": "ua.radar.zp",
+    "productName": "Радар цілей",
+    "files": ["main.js", "package.json", "icon.png"],
+    "win": { "target": "portable" },
+    "linux": { "target": "AppImage" },
+    "mac": { "target": "dmg" }
+  }
+}

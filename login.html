@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f1113">
+<meta name="robots" content="noindex">
+<title>Доступ до радара</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon-192.png">
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;
+    background:#0f1113;color:#e6e3dc;font-family:Inter,"Segoe UI",system-ui,sans-serif}
+  main{width:100%;max-width:380px;background:#16181b;border:1px solid rgba(255,255,255,.10);border-radius:14px;padding:26px 22px}
+  h1{margin:0 0 6px;font-size:19px;font-weight:600}
+  h2{margin:0 0 6px;font-size:16px;font-weight:600}
+  p{margin:0 0 18px;color:#8a8d92;font-size:13.5px;line-height:1.5}
+  input,textarea{width:100%;padding:12px;border-radius:9px;border:1px solid rgba(255,255,255,.14);background:#101214;color:#e6e3dc;font-family:inherit;font-size:15px;line-height:1.4}
+  #code{font:600 17px ui-monospace,Consolas,monospace;letter-spacing:1px;text-transform:uppercase;text-align:center}
+  textarea{resize:vertical;min-height:70px}
+  input:focus,textarea:focus{outline:none;border-color:#cdb68a}
+  label{display:block;font-size:12.5px;color:#8a8d92;margin:12px 0 5px}
+  button{width:100%;margin-top:12px;padding:13px;border:0;border-radius:9px;background:#cdb68a;color:#1a1713;font-family:inherit;font-weight:600;font-size:15px;cursor:pointer}
+  button.ghost{background:transparent;color:#cdb68a;border:1px solid rgba(205,182,138,.45)}
+  button.link{background:transparent;color:#8a8d92;margin-top:6px;padding:8px;font-weight:500;font-size:13px}
+  button:disabled{opacity:.55;cursor:default}
+  .msg{min-height:20px;margin-top:12px;font-size:13px;color:#d9958d;text-align:center;line-height:1.45}
+  .or{display:flex;align-items:center;gap:10px;margin:18px 0 0;color:#61656b;font-size:12px}
+  .or::before,.or::after{content:"";flex:1;height:1px;background:rgba(255,255,255,.08)}
+  .status{display:flex;gap:12px;align-items:flex-start;padding:14px;border-radius:10px;background:#101214;border:1px solid rgba(255,255,255,.08);margin-bottom:6px}
+  .dot{width:10px;height:10px;border-radius:50%;margin-top:5px;flex:0 0 auto;background:#cdb68a;animation:pulse 1.6s ease-in-out infinite}
+  .dot.bad{background:#d9958d;animation:none}
+  .status b{display:block;font-size:14.5px;margin-bottom:3px}
+  .status span{font-size:13px;color:#8a8d92;line-height:1.45}
+  @keyframes pulse{50%{opacity:.35}}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <!-- вхід за кодом -->
+  <section id="v-code">
+    <h1>Оперативний Радар ZP</h1>
+    <p>Доступ лише за кодом. Кожен код активується один раз і прив’язується до цього браузера.</p>
+    <form id="f" autocomplete="off">
+      <input id="code" placeholder="ZP-XXXX-XXXX-XXXX-XXXX" maxlength="30" autocapitalize="characters" spellcheck="false" aria-label="Код доступу" required>
+      <button id="btn" type="submit">Увійти</button>
+    </form>
+    <div id="msg" class="msg" role="alert"></div>
+    <div class="or">немає коду?</div>
+    <button id="go-req" class="ghost" type="button">Запросити доступ</button>
+  </section>
+
+  <!-- заявка -->
+  <section id="v-req" hidden>
+    <h2>Заявка на доступ</h2>
+    <p>Власник радара розгляне заявку. Коли її схвалять, ви увійдете на цьому пристрої автоматично — код вводити не треба.</p>
+    <form id="rf" autocomplete="on">
+      <label for="r-name">Ваше ім’я</label>
+      <input id="r-name" maxlength="60" required autocomplete="name">
+      <label for="r-contact">Як з вами зв’язатися (Telegram або телефон)</label>
+      <input id="r-contact" maxlength="80" required placeholder="@username" autocomplete="tel">
+      <label for="r-note">Звідки ви / навіщо радар (необов’язково)</label>
+      <textarea id="r-note" maxlength="400" placeholder="Напр.: Запоріжжя, Шевченківський район"></textarea>
+      <button id="r-btn" type="submit">Надіслати заявку</button>
+    </form>
+    <div id="r-msg" class="msg" role="alert"></div>
+    <button class="link" type="button" data-back>← У мене є код</button>
+  </section>
+
+  <!-- статус заявки -->
+  <section id="v-wait" hidden>
+    <h2>Заявку надіслано</h2>
+    <div class="status"><i id="w-dot" class="dot"></i><div><b id="w-title">Очікує розгляду</b><span id="w-text">Сторінку можна закрити. Коли повернетеся сюди — якщо заявку схвалено, радар відкриється сам.</span></div></div>
+    <div id="w-msg" class="msg" role="alert"></div>
+    <button id="w-new" class="ghost" type="button" hidden>Надіслати нову заявку</button>
+    <button class="link" type="button" data-back>← У мене є код</button>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const KEY = 'zp_access_ticket';
+const getT = () => { try { return localStorage.getItem(KEY) || ''; } catch (_) { return ''; } };
+const setT = v => { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch (_) {} };
+function show(v) { for (const s of ['v-code', 'v-req', 'v-wait']) $(s).hidden = s !== v; }
+async function post(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  let d = {}; try { d = await r.json(); } catch (_) {}
+  return d;
+}
+
+$('f').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('btn').disabled = true; $('msg').textContent = '';
+  try {
+    const d = await post('/activate', { code: $('code').value });
+    if (d.ok) { location.replace('/'); return; }
+    $('msg').textContent = d.error || 'Не вдалося увійти.';
+  } catch (_) { $('msg').textContent = 'Немає зв’язку з сервером.'; }
+  $('btn').disabled = false;
+});
+
+$('go-req').onclick = () => { show('v-req'); $('r-name').focus(); };
+document.querySelectorAll('[data-back]').forEach(b => b.onclick = () => show('v-code'));
+
+$('rf').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('r-btn').disabled = true; $('r-msg').textContent = '';
+  try {
+    const d = await post('/request-access', { name: $('r-name').value, contact: $('r-contact').value, note: $('r-note').value });
+    if (d.ok && d.ticket) { setT(d.ticket); show('v-wait'); poll(); }
+    else $('r-msg').textContent = d.error || 'Не вдалося надіслати заявку.';
+  } catch (_) { $('r-msg').textContent = 'Немає зв’язку з сервером.'; }
+  $('r-btn').disabled = false;
+});
+
+$('w-new').onclick = () => { setT(''); show('v-req'); };
+
+let timer = null;
+function paint(title, text, bad) {
+  $('w-title').textContent = title; $('w-text').textContent = text;
+  $('w-dot').classList.toggle('bad', !!bad);
+}
+async function poll() {
+  clearTimeout(timer);
+  const t = getT();
+  if (!t) return;
+  try {
+    const d = await post('/request-status', { ticket: t });
+    if (d.status === 'approved' && d.entered) { paint('Схвалено', 'Відкриваємо радар…'); setT(''); location.replace('/'); return; }
+    if (d.status === 'rejected') {
+      paint('Заявку відхилено', d.reason ? 'Причина: ' + d.reason : 'Власник радара не схвалив заявку.', true);
+      $('w-new').hidden = false; setT(''); return;
+    }
+    if (d.status === 'claimed') {
+      paint('Доступ уже видано', 'Цю заявку вже використано на іншому пристрої. Якщо це були не ви — надішліть нову заявку.', true);
+      $('w-new').hidden = false; setT(''); return;
+    }
+    if (d.status === 'unknown') { setT(''); show('v-code'); return; }
+    paint('Очікує розгляду', 'Сторінку можна закрити. Коли повернетеся сюди — якщо заявку схвалено, радар відкриється сам.');
+    $('w-msg').textContent = '';
+  } catch (_) { $('w-msg').textContent = 'Немає зв’язку з сервером — повторю спробу.'; }
+  timer = setTimeout(poll, 15000);
+}
+if (getT()) { show('v-wait'); poll(); }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && getT()) poll(); });
+</script>
+</body>
+</html>
