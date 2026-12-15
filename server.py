@@ -457,6 +457,9 @@ KAB_PLACE_BACK_KM = float(os.getenv("KAB_PLACE_BACK_KM", "5"))     # назад 
 # 06.12 (прохання): КАБ летить рівно, без ривків уперед — канал лише уточнює курс; вперед по лінії переносимо,
 # тільки якщо група вже далі ніж на N км (інакше — рівна швидкість, без «поспіху»)
 KAB_FWD_MIN_KM = float(os.getenv("KAB_FWD_MIN_KM", "0.3"))
+KAB_CATCH_VMAX = float(os.getenv("KAB_CATCH_VMAX", "1.5"))  # доганяючи, КАБ летить не швидше за стільки × своєї швидкості
+KAB_NO_UTURN = os.getenv("KAB_NO_UTURN", "1") == "1"
+KAB_NEXT_PLACE = os.getenv("KAB_NEXT_PLACE", "1") == "1"
 KAB_CATCH_SEC = float(os.getenv("KAB_CATCH_SEC", "15"))    # «smooth»: за скільки секунд КАБ плавно доганяє/пропускає групу
 KAB_ISLAND_SNAP = os.getenv("KAB_ISLAND_SNAP", "1") == "1"  # позиція КАБа «острів» — найближча до нього точка острова
 KAB_ISLAND_ON = os.getenv("KAB_ISLAND_ON", "1") == "1"      # КАБ долетів до острова — не зависає, а йде далі на мости
@@ -1368,7 +1371,8 @@ def type_lines(text):
 ENUM_ASSIGN = {}       # ключ рядка (msg_key:idx) -> id цілі або None (рядок про іншу/нову ціль)
 ENUM_NONE_COST = 15.0  # «рядок ні до кого» — як ціль за 15 км
 
-def enum_assign(clauses, msg_key):
+def enum_assign(clauses, msg_key, ch=None):
+    _LIST_CONT.clear()
     rows = []
     for idx, cl in enumerate(clauses):
         tl = cl.lower()
@@ -1378,12 +1382,20 @@ def enum_assign(clauses, msg_key):
         rows.append((f"{msg_key}:{idx}", pos, tgt, sb))
     cands = [t for t in tracks.values() if t["kind"] == "drone" and not t.get("ended")
              and t.get("sub") not in TACTICAL_SHORT_DRONES]
+    _left = {(key, t["id"]) for (key, pos, tgt, _s), cl in zip(rows, clauses) for t in cands if left_oblast(t, pos or tgt, cl)}
     cost = []
     for key, pos, tgt, sb in rows:
         row = {}
         if pos or tgt:
             for t in cands:
+                if (key, t["id"]) in _left:
+                    continue
                 if sb and not sb.get("generic") and t.get("sub") not in (sb["id"], "drone"):
+                    continue
+                if LIST_POST[0] or (LIST_ENUM_COST and not (pos and tgt)):
+                    d = _list_cost(t, pos or tgt, time.time())
+                    if d is not None and d < LIST_NEW_KM:
+                        row[t["id"]] = d
                     continue
                 d = _enum_match(t, pos, tgt)
                 if d is not None and ENUM_PHYS and pos and not str(pos[0]).startswith("підліт"):
@@ -1394,9 +1406,29 @@ def enum_assign(clauses, msg_key):
                 if d is not None:
                     row[t["id"]] = d
         cost.append(row)
-    if sum(1 for r in cost if r) < 2:
+    _cont = {}
+    if LIST_CONT_KM > 0 and ch:
+        _now = time.time()
+        _pool = list_pool(ch, _now)
+        _nk = LIST_NEW_KM if LIST_POST[0] else ENUM_NONE_COST
+        for i, (key, pos, tgt, sb) in enumerate(rows):
+            P = pos or tgt
+            if not P or P[0] in BROAD_REGIONS or P[0] in GUESS_ORIGINS or str(P[0]).startswith("підліт"):
+                continue
+            for t in cands:
+                if t["id"] in cost[i] or t["id"] not in _pool or (key, t["id"]) in _left \
+                        or (sb and not sb.get("generic") and t.get("sub") not in (sb["id"], "drone")):
+                    continue
+                d = hav(t["lat"], t["lon"], P[1], P[2])
+                if t.get("last_fix"):
+                    d = min(d, hav(t["last_fix"][0], t["last_fix"][1], P[1], P[2]))
+                if d <= LIST_CONT_KM:
+                    cost[i][t["id"]] = _nk - 1.0 + 0.9 * d / LIST_CONT_KM
+                    _cont.setdefault(i, set()).add(t["id"])
+    if sum(1 for r in cost if r) < (1 if LIST_POST[0] else 2):
         return                                  # спірних рядків нема — як раніше
     best = [float("inf"), None]
+    _none = LIST_NEW_KM if LIST_POST[0] else ENUM_NONE_COST
     order = sorted(range(len(rows)), key=lambda i: len(cost[i]))
     def go(k, used, acc, pick):
         if acc >= best[0]:
@@ -1408,17 +1440,151 @@ def enum_assign(clauses, msg_key):
         for tid, d in sorted(cost[i].items(), key=lambda x: x[1]):
             if tid not in used:
                 pick[i] = tid; used.add(tid)
-                go(k + 1, used, acc + min(d, ENUM_NONE_COST), pick)
+                go(k + 1, used, acc + min(d, _none), pick)
                 used.discard(tid); pick.pop(i, None)
         pick[i] = None
-        go(k + 1, used, acc + ENUM_NONE_COST, pick)
+        go(k + 1, used, acc + _none, pick)
         pick.pop(i, None)
     go(0, set(), 0.0, {})
     if best[1] is None:
         return
     for i, tid in best[1].items():
         ENUM_ASSIGN[rows[i][0]] = tid
+        if tid in _cont.get(i, ()):
+            _LIST_CONT.add(tid)
     note("перелік: " + "; ".join(f"рядок {i + 1} → " + (f"#{tid}" if tid else "інша ціль") for i, tid in sorted(best[1].items())))
+
+# ── 15.12: ЗВЕДЕННЯ БЕЗ ЦИФР І «ПЕРЕПИС» ЦІЛЕЙ ──
+# Коли цілей багато, канал щохвилини дає список: «Хортицький / Біленьке / Кам'яне / Калинівка» — рядок = одна ціль.
+# Раніше такий пост розбирався рядок за рядком (перший рядок забирав ціль другого), а цілі, яких у списку ВЖЕ НЕМА,
+# летіли собі далі: 6 рядків у пості — 8–9 реактивів на мапі. Тепер: рядки розподіляються на цілі разом, а ціль, якої
+# нема у списку і про яку канал мовчить, знімається («Локаційно втрачено»; відповідь у її ланцюжку її поверне).
+LIST_ENUM = os.getenv("LIST_ENUM", "1") == "1"
+LIST_CENSUS = os.getenv("LIST_CENSUS", "1") == "1"
+LIST_MISS = int(os.getenv("LIST_MISS", "2"))                  # стільки списків поспіль без цілі — знімаємо
+LIST_SILENT = float(os.getenv("LIST_SILENT", "50"))          # с: про ціль мовчали довше за це
+LIST_NEW_KM = float(os.getenv("LIST_NEW_KM", "14"))          # рядок «ні до кого» — як ціль за стільки км
+LIST_AGE_W = float(os.getenv("LIST_AGE_W", "1.5"))           # км за хвилину мовчання
+_LIST_BAD_RX = re.compile(r"\bкаб|літак|борт|пуск|фпв|fpv|су-\d|ланцет|молні|ракет|баліст|відбій|увага|уважно|вибух|приліт|"
+                          r"чисто|загроза|\bпо\s+(?:одн|дв)|мінус|збит|без\s+фікс|не\s+фікс", re.I)
+LIST_HEAD_RX = re.compile(r"^\W*(?:по\s+реактив\w*|по\s+ціл\w*|реактив\w*|шахед\w*|станом\s+на\s+зараз|зараз|загальна|обстановка|наразі)\W*$", re.I)
+LIST_ENUM_COST = os.getenv("LIST_ENUM_COST", "0") == "1"     # те саме «скільки коштує» для «1 X / 1 Y»
+LIST_ENUM_CENSUS = int(os.getenv("LIST_ENUM_CENSUS", "2"))   # «перепис» і для «1 X / 1 Y», якщо рядків не менше N
+LIST_POST = [False]
+# 15.12 15:00 («Хортицький / Жовта Круча» → «Село Бабурка / Микільське» → «Острів / Григорівське» → «Дубовка / Приморське»):
+# канал щохвилини пише ТІ САМІ дві цілі, але друга між постами «перескакує» на 18–20 км (пише із запізненням), і радар щоразу
+# заводив нову: за налiт 13 цілей замість 5. Як людина: було два рядки і знову два — це ті самі дві. Рядок, що нікому не
+# дістався, віддаємо вільній цілі з попереднього списку (або новій, що з'явилась після нього), якщо вона не далі LIST_CONT_KM.
+# 15.12: «Річне», «Сонячне», «Водяне» — назви-прикметники, тож розпізнавались лише з «на/над/біля». Рядок, який ЦІЛКОМ є назвою
+# села з великої літери («Річне / Біленьке»), — це місце, а не прикметник.
+BARE_NAME = os.getenv("BARE_NAME", "1") == "1"
+_BARE_LINE_RX = re.compile(r"^\W*([А-ЯІЇЄҐ][а-яіїєґ'’-]{3,})\W*$")
+_BARE_CACHE = {}
+
+def bare_name_line(l):
+    m = _BARE_LINE_RX.match(l)
+    if not m:
+        return l
+    w = m.group(1)
+    if w not in _BARE_CACHE:
+        ok = w in PLACE_BY_NAME and not extract_routes(w.lower())
+        if ok:
+            r = extract_routes("над " + w.lower())
+            ok = len(r) == 1 and (r[0][0] or r[0][1] or ("",))[0] == w
+        _BARE_CACHE[w] = ok
+    return f"Над {w}" if _BARE_CACHE[w] else l
+REPLY_NEWBORN = os.getenv("REPLY_NEWBORN", "1") == "1"
+CITY_WORD_RX = re.compile(r"\A\W*(?:напрям\w*|курс\w*|вектор\w*|далі|летить|прямує)\s+(?:на\s+|до\s+|в\s+бік\s+)?міст(?:о|а)\W*\Z", re.I)
+LAST_ONE = os.getenv("LAST_ONE", "1") == "1"
+LIST_CONT_KM = float(os.getenv("LIST_CONT_KM", "22"))
+LIST_CONT_SEC = float(os.getenv("LIST_CONT_SEC", "180"))
+_LAST_LIST = {}              # канал -> (час, {id})
+_LIST_CONT = set()           # id цілей, яким рядок поточного списку віддано «за рахунком» (перевірка стрибка їх не зупиняє)
+
+def list_pool(ch, now):
+    ll = _LAST_LIST.get(ch)
+    if not ll or now - ll[0] > LIST_CONT_SEC:
+        return {t["id"] for t in tracks.values() if t["kind"] == "drone" and not t.get("ended") and now - t.get("seen", 0) <= LIST_CONT_SEC}
+    return {t["id"] for t in tracks.values() if t["kind"] == "drone" and not t.get("ended")
+            and (t["id"] in ll[1] or t.get("born", 0) > ll[0])}
+
+def list_remember(ch, msg_key, now):
+    ids = {t["id"] for t in tracks.values() if t["kind"] == "drone" and not t.get("ended")
+           and any(k.startswith(msg_key + ":") for k in t.get("msg_keys", ()))}
+    if ids:
+        _LAST_LIST[ch] = (now, ids)
+
+def bare_list(text):
+    """Пост — список місць, по одному в рядку, без лічильників і курсів (≥2 рядків)."""
+    if not LIST_ENUM or not text or _LIST_BAD_RX.search(text):
+        return False
+    L = [x.strip() for x in text.split("\n") if x.strip()]
+    if len(L) > 2 and LIST_HEAD_RX.match(L[0]) and not extract_routes(L[0].lower()):
+        L = L[1:]                    # «По реактивам: / Преображенка / Червонодніпровка …»
+    if not 2 <= len(L) <= 10:
+        return False
+    for l in L:
+        if len(l) > 40 or re.search(r"курс|напрям|вектор|далі|через|повз|→|->|\d\s*(?:км|хв)|\+", l, re.I):
+            return False
+        r = extract_routes(l.lower())
+        if len(r) != 1 or r[0][1] and r[0][0]:
+            return False
+        q = r[0][0] or r[0][1]
+        if not q or q[0] in BROAD_REGIONS or q[0] in GUESS_ORIGINS or q[0] == HOME[0]:
+            return False
+    return True
+
+def _list_cost(t, P, now):
+    """Скільки «коштує» віддати рядок P цілі t: відстань від неї + розворот + мовчання. None — фізично не встигла б."""
+    lim = _phys_limit(t, P, now)
+    if lim is not None and _phys_dist(t, P) > lim:
+        return None
+    d, _ = _fit_cost(t, P)
+    d = max(0.0, d - 0.5 * (area_radius(P[0]) or 0.0))
+    g = t.get("goal")
+    if g and not str(g[0]).startswith("курс"):
+        d = min(d, 0.5 * hav(g[1], g[2], P[1], P[2]) + 0.35 * hav(t["lat"], t["lon"], P[1], P[2]))
+    return d + LIST_AGE_W * min(6.0, max(0.0, now - t.get("seen", now)) / 60.0)
+
+def list_census(msg_key, n):
+    """Після списку: цілі, яких у ньому нема і про які мовчать, — знімаємо."""
+    now = time.time()
+    for t in list(tracks.values()):
+        if t["kind"] != "drone" or t.get("ended") or t.get("manual") or t.get("sub") in TACTICAL_SHORT_DRONES:
+            continue
+        if any(k == msg_key or k.startswith(msg_key + ":") for k in t.get("msg_keys", ())):
+            t.pop("list_miss", None)
+            continue
+        if now - t.get("seen", 0) < LIST_SILENT or t.get("loiter"):
+            t.pop("list_miss", None)
+            continue
+        t["list_miss"] = t.get("list_miss", 0) + (1 if n >= 3 else 0.5)
+        if t["list_miss"] >= LIST_MISS:
+            t.update(ended=True, auto_ended=True, ended_at=now, v=0, status_msg="Локаційно втрачено")
+            note(f"список без #{t['id']} ({t['list_miss']:g}×), мовчать {round(now - t['seen'])} с — знято")
+
+# ── 15.12: ЛАНЦЮЖОК ВІДПОВІДЕЙ ЗНОВУ КАЖЕ, ПРО КОГО ПОСТ ──
+# 06.12 канал відповідав кожним постом на попередній — ланцюжок нічого не значив, і його перестали слухати. 13–15.12 (2540
+# постів): коли пости про різні цілі йдуть упереміш, відповідь указує на фізично можливу ціль у 92 % випадків, а
+# «попередній пост» — у 19 %. Довіряємо, лише коли канал справді ВИБИРАЄ, на що відповісти (відповідь не на останній пост).
+CHAIN_TRUST = os.getenv("CHAIN_TRUST", "1") == "1"
+CHAIN_MIN_DELIB = int(os.getenv("CHAIN_MIN_DELIB", "2"))     # стільки «вибраних» відповідей серед останніх 20 постів
+CHAIN_OK = [None]            # id цілі, якій адресовано поточний пост (довірений ланцюжок)
+_CH_PREV = {}                # канал -> ключ попереднього поста
+_CH_DELIB = {}               # канал -> останні 20 відповідей: вибрано (True) чи просто «на попередній»
+
+def chain_note(ch, msg_key, reply_ctx):
+    """Чи довіряти ланцюжку в цьому пості. Оновлює пам'ять каналу."""
+    pid, prev = (reply_ctx or {}).get("pid"), _CH_PREV.get(ch)
+    if msg_key:
+        _CH_PREV[ch] = msg_key
+    if not pid or not prev:
+        return False
+    q = _CH_DELIB.setdefault(ch, [])
+    d = pid != prev
+    q.append(d)
+    del q[:-20]
+    return bool(CHAIN_TRUST and (d or sum(q) >= CHAIN_MIN_DELIB))
 
 def follow_clone(ch, msg_key, text):
     """«За ним ще один»: друга ціль тим самим маршрутом, трохи позаду."""
@@ -1614,7 +1780,7 @@ def is_multi_post(text):
     """Пости про кілька цілей розбирає код (він пам'ятає порядок цілей), а не ШІ."""
     return bool(ORD_RX.search(text) or FOLLOW_RX.search(text) or SPLIT_COUNTS_RX.search(text)
                 or len(re.findall(r"(?m)^\W*[1-9]\s+(?!км|хв)", text)) >= 2
-                or type_lines(text)
+                or type_lines(text) or bare_list(text)
                 # 12.12: «Маневрує між Пісками та Розумівкою» — ШІ читав як маршрут «з Пісків на Розумівку»
                 or BETWEEN_RX.search(text)
                 # «+ Невідомий БпЛА руслом біля Розумівки» другим рядком — нова ціль, код це знає
@@ -2459,6 +2625,35 @@ def oblast_entry_point(oblast, tgt, from_brg=None):
     name, la, lo = min(pts, key=lambda p: hav(p[1], p[2], tgt[1], tgt[2]))
     return (f"підліт з боку {name}", la, lo)       # «підліт…» = орієнтовна точка: наявну ціль туди не переносимо
 
+# ── 15.12 (власник: реактив долетів на захід до Долинського, «На Дніпропетровщину» — а радар розвернув його на Синельникове) ──
+# Метою був центр області (48.165, 35.420), хоч би звідки й куди летіла ціль. Область оточує нас із заходу, півночі й
+# північного сходу, тож «на Дніпропетровщину» — це «далі туди, куди летить»: беремо ту точку межі, що попереду за курсом.
+OBLAST_EXIT = os.getenv("OBLAST_EXIT", "1") == "1"
+OBLAST_EXIT_PTS = {"Дніпропетровська обл.": OBLAST_ENTRY["Дніпропетровська обл."] + [("Нікополя", 47.570, 34.390)],
+                   "Донецька обл.": OBLAST_ENTRY["Донецька обл."]}
+
+def oblast_exit_goal(t, tgt):
+    pts = OBLAST_EXIT_PTS.get(tgt[0])
+    if not OBLAST_EXIT or not pts or t["kind"] != "drone":
+        return tgt
+    h = t.get("hdg")
+    hs = [p for p in (t.get("hist") or []) if hav(p[0], p[1], t["lat"], t["lon"]) >= 2.0]
+    if h is None and hs:
+        h = brg(hs[-1][0], hs[-1][1], t["lat"], t["lon"])
+    def cost(p):
+        d = hav(t["lat"], t["lon"], p[1], p[2])
+        turn = abs(ang(brg(t["lat"], t["lon"], p[1], p[2]) - h)) if h is not None and d > 1.0 else 0.0
+        return d + 0.6 * turn
+    b = min(pts, key=cost)
+    d = hav(t["lat"], t["lon"], b[1], b[2])
+    if h is not None and abs(ang(brg(t["lat"], t["lon"], b[1], b[2]) - h)) > 75.0 \
+            and abs(ang(brg(HOME[1], HOME[2], t["lat"], t["lon"]) - h)) <= 80.0:
+        la, lo = fwd(t["lat"], t["lon"], h, 25.0)      # уже біля межі чи за нею і летить від нас — своїм курсом далі
+        return (tgt[0], la, lo)
+    hb = brg(t["lat"], t["lon"], b[1], b[2]) if d > 4.0 or h is None else h     # межа вже поруч — далі своїм курсом
+    la, lo = fwd(t["lat"], t["lon"], hb, d + 20.0)
+    return (tgt[0], la, lo)
+
 FAR_ORIGINS = {"Крим", "Джанкой (Крим)", "Мис Чауда (Крим)", "Азовське море", "Таганрог (РФ)", "Приморсько-Ахтарськ (РФ)"}
 MISSILE_APPROACH_KM = float(os.getenv("MISSILE_APPROACH_KM", "50"))
 FAR_APPROACH_KM = float(os.getenv("FAR_APPROACH_KM", "40"))   # ≈4 хв реактивного: за стрічкою каналу він долітає за 4–6 хв
@@ -2583,8 +2778,13 @@ def effective_speed(t):
         base = _kab_base_speed(t)
         kc = t.get("kab_catch")
         if kc:                                   # «smooth»: плавно доганяємо (+) / пропускаємо (−) групу
-            return max(round(base * 0.3), round(base + (1 if kc[0] > 0 else -1) * kc[1] * 3600.0))
+            return min(round(base * KAB_CATCH_VMAX), max(round(base * 0.3), round(base + (1 if kc[0] > 0 else -1) * kc[1] * 3600.0)))
         return base
+    if ASSIST2_FAST > 1 and t.get("a2_goal") and t.get("goal") and t.get("sub") == "geran3":
+        # 15.12 14:20–14:22: Аеропорт → Острів за 91 с (≈500 км/год), а значок ішов 380 і відстав на 5 км
+        _dg = hav(t["lat"], t["lon"], t["goal"][1], t["goal"][2])
+        if _dg > 1.0:
+            return round(min(600.0, v * min(ASSIST2_FAST, 1.0 + _dg / 4.0)))
     if AGE_SLOW_SEC > 0 and t["kind"] == "drone" and t.get("last_msg_ts"):
         age = time.time() - t["last_msg_ts"]
         if age > AGE_SLOW_SEC:
@@ -2594,11 +2794,11 @@ def effective_speed(t):
             and (CITY_V_ALL or str((t.get("goal") or ("курс",))[0]).startswith("курс")):
         v = round(v * CITY_V_K)
     if t.get("city_pull") and t.get("coast"):
-        return round(min(v, CITY_PULL_V))    # реактив над містом без курсу — повільно стягуємо до центру
+        return round(v * POSTGOAL_SPEED) if STRAIGHT else round(min(v, CITY_PULL_V))    # реактив над містом без курсу — повільно стягуємо до центру
     if t.get("pg_slow") and t.get("coast"):
         return round(v * POSTGOAL_SPEED)     # мету пройдено, курсу нема — лише повільний дрейф
     if t.get("infer_slow") and t.get("coast"):
-        return round(v * INFER_SPEED)        # курс домислений — летимо обережно
+        return round(v * (POSTGOAL_SPEED if STRAIGHT else INFER_SPEED))        # курс домислений — летимо обережно
     return v
 
 FIX_KAB_CITY = os.getenv("FIX_KAB_CITY", "1") == "1"      # безтипове місце в місті після КАБ/ракети → дрон
@@ -2702,6 +2902,8 @@ CITY_WHOLE_SKIP = os.getenv("CITY_WHOLE_SKIP", "1") == "1"
 CITY_WHOLE_KM = float(os.getenv("CITY_WHOLE_KM", "12"))
 STALE_GOAL_DROP = os.getenv("STALE_GOAL_DROP", "1") == "1"
 STALE_GOAL_DEG = float(os.getenv("STALE_GOAL_DEG", "90"))
+KAB_ENTRY = os.getenv("KAB_ENTRY", "1") == "1"
+KAB_ENTRY_KM = float(os.getenv("KAB_ENTRY_KM", "25"))
 ENTRY_EDGE = os.getenv("ENTRY_EDGE", "1") == "1"
 ENTRY_RX = re.compile(r"\b(?:заход\w*|заліта\w*|залеті\w*|зайш\w*|зайшл\w*|заходе|в[хв]одя\w*)\s+(?:в\s+|у\s+)?(?:на\s+|до\s+)", re.I)
 ENTRY_MAX_KM = float(os.getenv("ENTRY_MAX_KM", "15"))
@@ -2718,7 +2920,7 @@ WARN_AHEAD_RX = re.compile(r"уважн\w*|увага|укри\w+|укритт\w
 EXPLICIT_HERE_RX = re.compile(r"\bнад\b|проліта\w*|пролеті\w*|пройшл\w*|проход\w*|\bповз\b|в\s+районі|у\s+районі|ніше\b|кружля\w*", re.I)
 BARE_DRONE_GOAL = os.getenv("BARE_DRONE_GOAL", "0") == "1"   # «Заводи» без типу (відповідь) = курс туди, а не «вже там»
 INFER_HOME = os.getenv("INFER_HOME", "0") == "1"
-POSTGOAL_SPEED = float(os.getenv("POSTGOAL_SPEED", "0.5"))
+POSTGOAL_SPEED = float(os.getenv("POSTGOAL_SPEED", "0.85"))   # 15.12: 0.5→0.85 (власник: «хай не втрачає швидкість після цілі, хіба трохи»)
 POSTGOAL_KM = float(os.getenv("POSTGOAL_KM", "3"))
 # Перевірено 30.11 на 4 днях: обмеження 5/7/9 км різко погіршує (КАБ відстає на ~9 км, промах 5.6 → 9+ км) — вимкнено
 KAB_MAX_AHEAD_KM = float(os.getenv("KAB_MAX_AHEAD_KM", "0"))
@@ -2779,7 +2981,10 @@ HIST_COURSE = os.getenv("HIST_COURSE", "1") == "1"
 HIST_SEC = float(os.getenv("HIST_SEC", "30"))
 HIST_SEC_JET = float(os.getenv("HIST_SEC_JET", "25"))
 HIST_MAX_KM = float(os.getenv("HIST_MAX_KM", "6"))
-HIST_TURN_K = float(os.getenv("HIST_TURN_K", "0.5"))       # яку частку попереднього повороту продовжуємо
+# 15.12 (власник: «повідомлень нема, летить як летів — і бере й завертає на 90°… хай хоча б летить прямо»). П'ять різних
+# домислів самі довертали реактив: до центру (до 90°) і «дугою» (до 40°). Тепер без повідомлення курс НЕ змінюється.
+STRAIGHT = os.getenv("STRAIGHT", "1") == "1"
+HIST_TURN_K = float(os.getenv("HIST_TURN_K", "0" if STRAIGHT else "0.5"))       # яку частку попереднього повороту продовжуємо
 HIST_TURN_MAX = float(os.getenv("HIST_TURN_MAX", "40"))     # град.: більше не «закручуємо»
 
 def _hist_add(t, la, lo, ts):
@@ -2817,9 +3022,9 @@ def hist_go(t, g, now):
     if not HIST_COURSE or t.get("kind") != "drone" or t.get("manual") or t.get("loiter") or t.get("ended") \
             or t.get("sub") in TACTICAL_SHORT_DRONES or t.get("sub") in ("recon", "orlan", "zhdun"):
         return False
-    h = hist_course(t, g)
+    h = t.get("hdg") if STRAIGHT else hist_course(t, g)
     if h is None:
-        h = t.get("hdg")
+        h = hist_course(t, g)
     if h is None:
         return False
     sec = HIST_SEC_JET if t.get("sub") == "geran3" else HIST_SEC
@@ -2853,7 +3058,7 @@ JET_DRIFT_MAX = float(os.getenv("JET_DRIFT_MAX", "6"))
 # слова про неї відлітала на 10–15 км, а наступний пост тягнув її назад. Тепер у всіх домислів ОДИН спільний запас:
 # після останнього повідомлення про ціль вигаданим курсом вона пролітає разом не більше GUESS_CAP_KM, далі стоїть
 # («очікує курс»). Курс, названий каналом («на Люцерну»), не обмежується. 0 = як було.
-GUESS_CAP_KM = float(os.getenv("GUESS_CAP_KM", "3"))
+GUESS_CAP_KM = float(os.getenv("GUESS_CAP_KM", "5"))   # 15.12: 3→5 — «хай летить прямо», без доворотів
 GUESS_CAP_SLOW_KM = float(os.getenv("GUESS_CAP_SLOW_KM", "2"))     # шахеди та інші повільні
 
 def _guessing(t):
@@ -2886,7 +3091,7 @@ def _jet_drift(t, now):
     h = t["hdg"]
     d_home = hav(t["lat"], t["lon"], HOME[1], HOME[2])
     hb = brg(t["lat"], t["lon"], HOME[1], HOME[2])
-    if d_home > HOME_NEAR_KM and abs(ang(hb - h)) <= CITY_PULL_TURN:
+    if not STRAIGHT and d_home > HOME_NEAR_KM and abs(ang(hb - h)) <= CITY_PULL_TURN:
         h = hb
         dist = min(JET_DRIFT_STEP, room, d_home - HOME_NEAR_KM * 0.5)
     else:
@@ -2947,6 +3152,10 @@ def step(t, now):
         return
 
     step_km = v_eff * dt / 3600.0
+    if t["kind"] == "missile" and t.get("goal") and not str(t["goal"][0]).startswith("курс") \
+            and hav(t["lat"], t["lon"], t["goal"][1], t["goal"][2]) > max(1.0, step_km):
+        # 15.12 (власник: «точка курсу на місці, а сама балістика летить боком»): округлений курс на 300 км — це промах на кілометри
+        t["hdg"] = t["thdg"] = brg(t["lat"], t["lon"], t["goal"][1], t["goal"][2])
     if t["kind"] == "drone" and _guessing(t):
         _gr = _guess_room(t)
         if _gr is not None:
@@ -3029,7 +3238,7 @@ def step(t, now):
                 # До центру — лише якщо він приблизно ПОПЕРЕДУ. «Матвіївка → Ліве → Заводи»: ціль уже пройшла центр
                 # чи йде повз нього — раніше її розвертало назад (252° → 163° → 343°), тепер тримає свій курс.
                 _hb = brg(t["lat"], t["lon"], HOME[1], HOME[2])
-                if _cce == "home" and hav(t["lat"], t["lon"], HOME[1], HOME[2]) > HOME_NEAR_KM \
+                if not STRAIGHT and _cce == "home" and hav(t["lat"], t["lon"], HOME[1], HOME[2]) > HOME_NEAR_KM \
                         and abs(ang(_hb - t["hdg"])) <= HOME_TURN_MAX:
                     h2 = _hb
                 else:
@@ -3082,7 +3291,7 @@ def step(t, now):
                 d_home = hav(t["lat"], t["lon"], HOME[1], HOME[2])
                 dist = min(POSTGOAL_KM, d_home - 0.3)
                 hb = brg(t["lat"], t["lon"], HOME[1], HOME[2])
-                if t.get("hdg") is not None and abs(ang(hb - t["hdg"])) > HOME_TURN_MAX:
+                if t.get("hdg") is not None and (STRAIGHT or abs(ang(hb - t["hdg"])) > HOME_TURN_MAX):
                     hb, dist = t["hdg"], POSTGOAL_KM * HOME_BEHIND_K   # центр позаду — не розвертаємо, трохи далі своїм курсом
                 if dist >= 0.3:
                     gla, glo = fwd(t["lat"], t["lon"], hb, dist)
@@ -3429,7 +3638,9 @@ def _city_pull(t, pos, pf, prev_hdg, now):
         mv_h = brg(pf[0], pf[1], pos[1], pos[2])
     elif CITY_PULL_HDG:
         mv_h = prev_hdg
-    if mv_h is not None and abs(ang(hb - mv_h)) > CITY_PULL_TURN:
+    if STRAIGHT and mv_h is not None:
+        hb = mv_h                         # свій курс, а не «до центру»
+    elif mv_h is not None and abs(ang(hb - mv_h)) > CITY_PULL_TURN:
         return False                      # центр позаду — не розвертаємо: стоїть, чекає курс
     dist = min(CITY_PULL_KM, d_home - CITY_PULL_NEAR * 0.5)
     if dist < 0.3:
@@ -3463,7 +3674,7 @@ def _motion_heading(t, pf, pos, now):
     if mv < MOTION_MIN_KM:
         return None
     vn = _vreach(t)
-    if mv / max(10.0, now - pf[2]) * 3600.0 > 1.6 * vn:
+    if t["id"] not in _LIST_CONT and mv / max(10.0, now - pf[2]) * 3600.0 > 1.6 * vn:
         return None                       # так швидко не літає — одна з точок не про неї
     return brg(pf[0], pf[1], pos[1], pos[2])
 
@@ -3688,7 +3899,10 @@ def _upsert(sub, pos, tgt, ts, text, ch="канал", cnt=None, v_ovr=None, hdg_
         and now - t["seen"] < t["ttl"] + (TTL_GRACE if t["kind"] == "drone" else 0.0)
         and t["id"] != _UNREACH_EXCL[0]
         and t["id"] not in _PHYS_EXCL
+        and (manual or not left_oblast(t, pos or tgt, text))
     ]
+    if force_track is not None and not manual and left_oblast(force_track, pos or tgt, text):
+        force_track = None
     for c in live:
         if not c.get("ended"):
             step(c, now)
@@ -3703,7 +3917,11 @@ def _upsert(sub, pos, tgt, ts, text, ch="канал", cnt=None, v_ovr=None, hdg_
         if NEW_POST[0]:                   # «новий», «+ ще один», «наступна трійка» — старі цілі не чіпаємо
             live = [t for t in live if any(k == NEW_POST[0] or k.startswith(NEW_POST[0] + ":") for k in t.get("msg_keys", ()))]
         _ot = tracks.get(ORD_TRACK[0]) if ORD_TRACK[0] is not None and not ENUM_POST[0] else None
-        if _ot is not None and ENUM_GLOBAL and (not ORD_RX.search(text or "") or (
+        if _ot is not None and CHAIN_OK[0] == _ot["id"] and not ORD_RX.search(text or ""):
+            _cl = _phys_limit(_ot, pos, now) if _phys_ok_pos(pos) else None
+            if _cl is not None and _phys_dist(_ot, pos) > _cl:
+                _ot = None                # канал помилився ланцюжком: фізично не встигла б
+        elif _ot is not None and ENUM_GLOBAL and (not ORD_RX.search(text or "") or (
                 pos and not str(pos[0]).startswith("підліт") and hav(_ot["lat"], _ot["lon"], pos[1], pos[2]) > 20.0)):
             # 11.12: «ВХ / Другий на Вантовий» — «другий» стосується лише СВОГО рядка; і «друга» ціль за 40 км від
             # названого місця — не вона (раніше #6 від Солоного телепортувало на Верхню Хортицю)
@@ -3863,7 +4081,11 @@ def _upsert(sub, pos, tgt, ts, text, ch="канал", cnt=None, v_ovr=None, hdg_
         return t
 
     t = best_t
+    if tgt and not manual and tgt[0] in OBLAST_EXIT_PTS:
+        tgt = oblast_exit_goal(t, tgt)
     _was_logic = bool(t.pop("logic", None))   # 11.12: ішла «логічним курсом» (домисел) — див. антителепорт нижче
+    t.pop("a2_goal", None)
+    t.pop("a2_pend", None)
     t.pop("coast", None)                 # нове повідомлення — орієнтовний проліт скасовано
     t.pop("infer_slow", None)
     t.pop("pg_slow", None)
@@ -3985,6 +4207,17 @@ def _upsert(sub, pos, tgt, ts, text, ch="канал", cnt=None, v_ovr=None, hdg_
             pos_applied = True
             t["ls"] = now
             g_ = t.get("goal")
+            if KAB_NEXT_PLACE and _course_only and not tgt and g_ and t.get("hdg") is not None and not str(pos[0]).startswith(("підліт", "між ")) \
+                    and hav(t["lat"], t["lon"], g_[1], g_[2]) <= 4.0 and hav(pos[1], pos[2], g_[1], g_[2]) > 1.5 \
+                    and hav(t["lat"], t["lon"], pos[1], pos[2]) > 1.0 \
+                    and abs(ang(brg(t["lat"], t["lon"], pos[1], pos[2]) - t["hdg"])) <= 100.0:
+                # 15.12: «Підлітають до Кушугума» → «Балабине !»: група вже біля мети, названо наступне місце попереду —
+                # це і є новий курс. Раніше мета лишалась «Кушугум», і КАБ ішов повз Балабине на Розумівку.
+                g_ = t["goal"] = pos
+                t["to_name"] = pos[0]
+                t["passed_goal"] = t["holding"] = False
+                t["hdg"] = t["thdg"] = brg(t["lat"], t["lon"], pos[1], pos[2])
+                t.pop("kab_catch", None)
             _from = (t["lat"], t["lon"]) if _course_only else (pos[1], pos[2])
             if not tgt and g_ and hav(_from[0], _from[1], g_[1], g_[2]) > 0.6:
                 _nb = brg(_from[0], _from[1], g_[1], g_[2])
@@ -4008,7 +4241,18 @@ def _upsert(sub, pos, tgt, ts, text, ch="канал", cnt=None, v_ovr=None, hdg_
             t["passed_goal"] = False
             t["holding"] = False
             t["ls"] = now
-            if hav(t["lat"], t["lon"], tgt[1], tgt[2]) > 0.25:
+            _kd = hav(t["lat"], t["lon"], tgt[1], tgt[2])
+            if (KAB_NO_UTURN and not manual and not pos and 0.25 < _kd <= 6.0 and t.get("hdg") is not None
+                    and abs(ang(brg(t["lat"], t["lon"], tgt[1], tgt[2]) - t["hdg"])) > 90.0
+                    and not re.search(r"розверн|розверт|заверт|поверт|повер[нт]|назад", (text or "").lower())):
+                # 15.12: «КАБи підлітають на Малокатеринівку», а значок уже на 1,5 км далі: раніше КАБ розвертався на 174° і
+                # летів назад. КАБ назад не літає — значок лише пригальмовує, поки група його не дожене.
+                t["kab_catch"] = [-_kd, _kd / max(1.0, KAB_CATCH_SEC)]
+                gla, glo = fwd(t["lat"], t["lon"], t["hdg"], 6.0)
+                t["goal"] = (f"курс {round(t['hdg'])}°", gla, glo)
+                t["coast"] = True
+                note(f"{ch}: «{text[:50]}» -> КАБ #{t['id']} вже за «{tgt[0]}» на {_kd:.1f} км — пригальмовую, не розвертаю")
+            elif _kd > 0.25:
                 new_b = brg(t["lat"], t["lon"], tgt[1], tgt[2])
                 # 11.12 (власник: «КАБи поспішають, а потім приймають дебільний курс»). КАБ, що випередив групу більше
                 # ніж на KAB_PLACE_BACK_KM, назад не переносили — і курс на мету рахувався від значка, який УЖЕ за нею:
@@ -4114,7 +4358,7 @@ def _upsert(sub, pos, tgt, ts, text, ch="канал", cnt=None, v_ovr=None, hdg_
             if _fast and (str(t.get("frm", "")).startswith(("напрямок", "підліт"))
                           or "орієнтовно" in str(t.get("frm", ""))) and _jump <= 250.0:
                 _guess_start = True
-            if _jump <= _tol or _ahead or _by_reply or _guess_start:
+            if _jump <= _tol or _ahead or _by_reply or _guess_start or t["id"] in _LIST_CONT:
                 t.pop("pend", None)
             elif _pend and PEND_MIN_SEC <= now - _pend[2] <= 240 and hav(_pend[0], _pend[1], pos[1], pos[2]) <= 10.0:
                 t.pop("pend", None)          # друга, ОКРЕМА (не копія за секунди) фіксація біля того ж місця — вірю
@@ -4148,7 +4392,7 @@ def _upsert(sub, pos, tgt, ts, text, ch="канал", cnt=None, v_ovr=None, hdg_
                         pos = None
         # Жорстка межа для БУДЬ-якої цілі (і чекаючої, і по відповіді): «Федорівка» ↩ на реактивний біля Августинівки
         # — тезка за 124 км, це ~4000 км/год. Таку точку не беремо, доки її не підтвердить друге повідомлення.
-        if REACH_HARD > 0 and pos and not manual and t["kind"] == "drone" and not pos[0].startswith("підліт") \
+        if REACH_HARD > 0 and pos and not manual and t["id"] not in _LIST_CONT and t["kind"] == "drone" and not pos[0].startswith("підліт") \
                 and pos[0] not in LAUNCH_ONLY_ORIGINS and not str(t.get("frm", "")).startswith("підліт") \
                 and t.get("frm") not in GUESS_ORIGINS:
             _lf = t.get("last_fix")
@@ -4411,6 +4655,26 @@ _PHYS_EXCL = set()
 PHYS_SLASH_RX = re.compile(r"[^\W\d_]{3,}\.?\s*/\s*[^\W\d_]{3,}")
 _PHYS_DEAD_RX = re.compile(r"збит|приліт|впав|відбій|чисто", re.I)
 
+# ── 15.12: РЕАКТИВ, ЩО ПІШОВ НА СУСІДНЮ ОБЛАСТЬ, НЕ ПОВЕРТАЄТЬСЯ ЧУЖИМ ПОСТОМ ──
+# Власник: «один полетів на Дніпропетровщину, з'являється новий біля аеропорту — а радар телепортує старий». Така ціль отримує
+# пост, лише якщо: це відповідь у ЇЇ ланцюжку; канал пише «повертається»; або місце попереду/поруч із нею.
+LEFT_OBLAST = os.getenv("LEFT_OBLAST", "1") == "1"
+LEFT_NEAR_KM = float(os.getenv("LEFT_NEAR_KM", "5"))
+LEFT_BACK_RX = re.compile(r"поверн\w*|поверта\w*|розверн\w*|розверта\w*|назад|знов\w*|вертає\w*", re.I)
+
+def left_oblast(t, ref, text):
+    if not LEFT_OBLAST or t.get("kind") != "drone" or t.get("ended") or t.get("manual"):
+        return False
+    if not (t.get("goal") and t["goal"][0] in NEIGHBOR_OBLAST_ORIGINS) and t.get("to_name") not in NEIGHBOR_OBLAST_ORIGINS:
+        return False
+    if not ref or ref[0] in NEIGHBOR_OBLAST_ORIGINS or ref[0] in BROAD_REGIONS or LEFT_BACK_RX.search(text or "") \
+            or CHAIN_OK[0] == t["id"] or ADDR.get("reply_track") == t["id"]:
+        return False
+    d = hav(t["lat"], t["lon"], ref[1], ref[2])
+    if d <= LEFT_NEAR_KM or t.get("hdg") is None:
+        return False
+    return not (d <= 25.0 and abs(ang(brg(t["lat"], t["lon"], ref[1], ref[2]) - t["hdg"])) <= 60.0)
+
 def _phys_ok_pos(pos):
     return bool(pos) and not str(pos[0]).startswith(("підліт", "напрямок")) and pos[0] not in LAUNCH_ONLY_ORIGINS \
         and pos[0] not in GUESS_ORIGINS and pos[0] not in BROAD_REGIONS and pos[0] != "Запоріжжя"   # «Запоріжжя, уважно» — не точка
@@ -4514,6 +4778,8 @@ def _phys_assign(t, snap, a, kw):
     if t["kind"] != "drone" or t["id"] not in snap or t["sub"] in TACTICAL_SHORT_DRONES:
         return t
     P, now = a[1], time.time()
+    if t["id"] in _LIST_CONT:
+        return t
     pre = snap[t["id"]]
     lim = _phys_limit(pre, P, now)
     if lim is None:
@@ -4528,13 +4794,15 @@ def _phys_assign(t, snap, a, kw):
     _enum_taken = {v for k, v in ENUM_ASSIGN.items() if k != _eln and v is not None} if ENUM_PHYS else set()
     if ENUM_PHYS and not bad and ENUM_ASSIGN.get(_eln) == t["id"]:
         return t
+    if not bad and CHAIN_OK[0] == t["id"]:
+        return t
     # кандидати: живі тієї ж породи + нещодавно зняті «Локаційно втрачено» (не збиті/не відбій)
     cands = []
     _slash = bool(PHYS_SLASH_RX.search(str(a[4] if len(a) > 4 else kw.get("text") or "")))
     for c in list(tracks.values()) + [g for g in _GRAVE.values() if g["id"] not in tracks]:
         if c is t or c["id"] == t["id"] or c["kind"] != "drone" or c["sub"] in TACTICAL_SHORT_DRONES or not _phys_same_type(c, pre, a[0]):
             continue
-        if c["id"] in _enum_taken:
+        if c["id"] in _enum_taken or left_oblast(c, P, str(a[4] if len(a) > 4 else kw.get("text") or "")):
             continue
         if c.get("ended") and (not c.get("auto_ended") or now - c.get("ended_at", 0) > PHYS_REVIVE
                                or _PHYS_DEAD_RX.search(str(c.get("status_msg") or ""))):
@@ -4854,11 +5122,18 @@ def feed_add(ts, ch, text, kinds, pos, tgt):
     del feed[50:]
 
 END_CONFIRM = os.getenv("END_CONFIRM", "1") == "1"
+_BOOM_LAST = {}              # канал -> (час, id) цілі, знятої постом «Вибух»
 
 def resolve_tracks_status(kinds, loc, status_label, one=True, msg_ts=None, ch=None):
     now = time.time()
     eff_ts = msg_ts or now
 
+    if not kinds and ADDR.get("ch") == ch and ADDR.get("reply_pid"):
+        # 15.12: «Падають !» ↩ «Балабине !» ↩ «…КАБи…» — про КАБ, навіть якщо між ними був пост про реактив (раніше бралось
+        # «останній названий тип», падіння діставалось реактиву, а КАБ летів далі на Розумівку)
+        _rc = reply_chain_track({"pid": ADDR["reply_pid"]})
+        if _rc is not None and not _rc.get("ended") and _rc["kind"] == "kab":
+            kinds = [_rc["kind"]]
     if not kinds and ch and ch in ch_last_sub:
         last_t, last_sb = ch_last_sub[ch]
         if now - last_t <= 150:
@@ -4867,6 +5142,11 @@ def resolve_tracks_status(kinds, loc, status_label, one=True, msg_ts=None, ch=No
     # 06.12 21:02: «Впали» ↩ «Падають» ↩ «КАБи пролетіли… на Комишуваху» — група вже закрита першим «Падають», а друге
     # «Впали» знімало НАЙСВІЖІШУ живу КАБ (щойно запущену на Річне), і наступний пост про неї народжував нову.
     # Відповідь у ланцюжку вже закритої цілі — це підтвердження про НЕЇ, інших не чіпаємо.
+    _bl = _BOOM_LAST.get(ch)
+    if one and END_CONFIRM and _bl and now - _bl[0] <= 90 and not loc:
+        _BOOM_LAST.pop(ch, None)
+        note(f"{ch}: «{status_label}» одразу після «Вибух» — про ту саму #{_bl[1]}, інших не чіпаю")
+        return
     if one and END_CONFIRM and ch and ADDR.get("ch") == ch and ADDR.get("reply_pid"):
         _live_reply = [t for t in tracks.values() if not t.get("ended")
                        and any(k == ADDR["reply_pid"] or k.startswith(ADDR["reply_pid"] + ":") for k in t.get("msg_keys", ()))]
@@ -4934,6 +5214,40 @@ def _kab_can(k, ref):
         return False
     o = k.get("o")
     return not o or hav(o[0], o[1], ref[1], ref[2]) <= KAB_RANGE + 10.0
+
+# ── 15.12: ЧУЖИЙ ПОСТ НЕ ТЯГНЕ КАБ УБІК ──
+# 14.12 22:45:47 «Нове Запоріжжя/Хортицький» (про реактив) канал помилково надіслав відповіддю на пост про КАБи — і група
+# стрибнула з Приморського на Нове Запоріжжя (20 км), а за 30 с летіла назад. Місце збоку/позаду групи, слова «КАБ» нема, а
+# реактив туди й летить — пост про реактив.
+KAB_MISREPLY = os.getenv("KAB_MISREPLY", "1") == "1"
+def kab_misreply(tl, ref, reply_ctx, ch=""):
+    if not KAB_MISREPLY or not ref or IMPLICIT_KAB_RX.search(tl) or re.search(r"\bкаб|бомб", tl):
+        return None
+    k = reply_chain_track(reply_ctx)
+    if k is None or k["kind"] != "kab" or k.get("ended") or k.get("hdg") is None or k.get("holding"):
+        return None
+    g, now = k.get("goal"), time.time()
+    if g and hav(g[1], g[2], ref[1], ref[2]) <= 6.0:
+        return None
+    d = hav(k["lat"], k["lon"], ref[1], ref[2])
+    a = abs(ang(brg(k["lat"], k["lon"], ref[1], ref[2]) - k["hdg"]))
+    if not (d > 6.0 and (a > 70.0 or d * math.sin(math.radians(a)) > 7.0)):
+        return None
+    best = None
+    for c in tracks.values():
+        if c["kind"] != "drone" or c.get("ended") or c.get("sub") in TACTICAL_SHORT_DRONES or now - c.get("seen", 0) > 420:
+            continue
+        cg = c.get("goal")
+        s = _list_cost(c, ref, now)
+        s = 99.0 if s is None else s
+        if cg and not str(cg[0]).startswith("курс") and hav(cg[1], cg[2], ref[1], ref[2]) <= 4.0:
+            s = min(s, 3.0)
+        if s <= 14.0 and (best is None or s < best[0]):
+            best = (s, c)
+    if best is None:
+        return None
+    note(f"{ch}: «{tl[:45]}» -> відповідь на пост про КАБ, але місце збоку від групи — це про #{best[1]['id']}")
+    return best[1]
 
 def infer_implicit_subs(tl, pos, tgt, ch, reply_ctx=None):
     if PURE_ALARM_RX.match(tl) or PURE_EXPLOSION_SOUND_RX.match(tl):
@@ -5170,6 +5484,8 @@ def act(intent, subs, pos, tgt, ts, text, ch, how="", v_ovr=None, hdg_ovr=None, 
             if not pos and _pt and _pt["kind"] == subs[0][0]["kind"]:
                 pos = (_pt["frm"], _pt["o"][0], _pt["o"][1])    # звідти ж, звідки попередня (Таганрог)
 
+    if cont_track is not None and left_oblast(cont_track, pos or tgt, text):
+        cont_track = None                # остання ціль каналу вже пішла в сусідню область — цей пост про нову
     distinct_kinds = {sb["kind"] for sb, _ in subs}
     if "kab" in distinct_kinds and "drone" in distinct_kinds:
         if KAB_TO_SHAHED_CORRECTION_RX.search(text.lower()):
@@ -5242,6 +5558,14 @@ def act(intent, subs, pos, tgt, ts, text, ch, how="", v_ovr=None, hdg_ovr=None, 
         if len(_cand) != 1 and _nx_split:
             tgt = (tgt[0] + " / " + _nx_split[0], (tgt[1] + _nx_split[1]) / 2, (tgt[2] + _nx_split[2]) / 2)   # як було
             _nx_split = None
+        if KAB_ENTRY and _kk == {"kab"} and len(_cand) != 1:
+            # 15.12 (власник: «КАБи залітають на Малокатеринівку» — вони ВЖЕ на межі села, курс незмінний; радар ставив
+            # курс на центр села). Група далі 15 км або їх кілька — теж беремо ту, що летить сюди.
+            _kg = _kab_group(None, tgt, now)
+            if _kg is not None and not _kg.get("holding") and _kg.get("hdg") is not None \
+                    and hav(_kg["lat"], _kg["lon"], tgt[1], tgt[2]) <= KAB_ENTRY_KM \
+                    and abs(ang(brg(_kg["lat"], _kg["lon"], tgt[1], tgt[2]) - _kg["hdg"])) <= 60.0:
+                _cand = [_kg]
         if len(_cand) == 1:
             _t0 = _cand[0]
             _d = hav(tgt[1], tgt[2], _t0["lat"], _t0["lon"])
@@ -5316,7 +5640,8 @@ def act(intent, subs, pos, tgt, ts, text, ch, how="", v_ovr=None, hdg_ovr=None, 
                 _rp = min(_rv, key=lambda p: abs(ang(brg(pos[1], pos[2], p[0], p[1]) - _h0)))
                 tgt = ("далі руслом", _rp[0], _rp[1])
                 note(f"{ch}: «{text[:50]}» -> ціль між двома точками, далі вперед руслом (курс {round(brg(pos[1], pos[2], *_rp))}°)")
-    has_live_drone = any(not t.get("ended") and t["kind"] == "drone" and now - t["seen"] < t["ttl"] for t in tracks.values())
+    has_live_drone = any(not t.get("ended") and t["kind"] == "drone" and now - t["seen"] < t["ttl"]
+                         and not left_oblast(t, pos or tgt, text) for t in tracks.values())
     is_drone_sub = any(sb["kind"] == "drone" for sb, _ in subs)
     if is_drone_sub and pos and not tgt and has_live_drone and not is_explicit_over and not is_loiter and not force_new and pos[0] not in LAUNCH_ONLY_ORIGINS \
             and not pos[0].startswith("між "):      # «між A та B» — де вона Є (посередині), а не куди летить
@@ -5535,6 +5860,11 @@ def ingest_segment(ts, seg, ch="", msg_key=None, inherited_subs=None, reply_ctx=
         _list_only = WARN_LIST and not re.search(r"→|->|\bз\b|\bіз\b|\bвід\b|курс|напрям|вектор|в\s+бік|у\s+бік|\bна\s|\bдо\s|\bчерез\b", tl)
         routes = [((None, r[0], False) if (r[0] and (r[1] is None or _list_only)) else r) for r in routes]
 
+    if implicit_course_update and routes and (not subs or all(sb["kind"] == "kab" for sb, _ in subs)):
+        _mk = kab_misreply(tl, routes[0][0] or routes[0][1], reply_ctx, ch)
+        if _mk is not None:
+            subs, reply_ctx = [(SUB[_mk["sub"]], None)], None
+            ORD_TRACK[0] = CHAIN_OK[0] = _mk["id"]
     v_ovr, hdg_ovr = parse_speed_hdg(tl)
     from_brg = parse_approach_from_bearing(tl)
     # швидкість ≥300 км/год у звичайного шахеда/БпЛА — це реактивний (Шахед-136 не розвиває більше ~200)
@@ -5764,6 +6094,7 @@ def boom_end(cleaned, ch, reply_ctx):
         note(f"{ch}: «{cleaned[:50]}» -> вибух, але не ясно, яка ціль — нічого не чіпаю")
         return False
     cand.update(ended=True, auto_ended=True, ended_at=now, v=0, seen=now, status_msg="Вибух — ціль зникла")
+    _BOOM_LAST[ch] = (now, cand["id"])
     note(f"{ch}: «{cleaned[:50]}» -> вибух: ціль #{cand['id']} знято з мапи")
     feed_add(now, ch, cleaned, [cand["kind"]], None, None)
     return True
@@ -5772,6 +6103,7 @@ def ingest(ts, text, ch="", msg_key=None, reply_ctx=None):
     now = time.time()
     for t in tracks.values():
         step(t, now)
+    _chain_ok = chain_note(ch, msg_key, reply_ctx)
     cleaned = clean_post(text)
     if not cleaned or REAL_NEWS_RX.search(cleaned.lower()) or len(cleaned) > 1200:
         return note(f"{ch}: «{text[:50]}» -> новина/не зведення, пропуск")
@@ -5844,6 +6176,18 @@ def ingest(ts, text, ch="", msg_key=None, reply_ctx=None):
     if len(_ords) == 1 and not NEW_POST[0]:
         _w = wave_tracks()
         _i = ordinal_index(_ords[0], len(_w))
+        if LAST_ONE and _w and re.match(r"^\W*останн", cleaned, re.I):
+            # 15.12: «Останній Кічкас», «Останній реактив Ліве» — лишилась одна ціль: та, що біля названого місця
+            _r1 = extract_routes(cleaned.lower())
+            _p1 = (_r1[0][0] or _r1[0][1]) if _r1 else None
+            if _p1 and _p1[0] not in BROAD_REGIONS and _p1[0] not in GUESS_ORIGINS:
+                _b = min(_w, key=lambda t: hav(t["lat"], t["lon"], _p1[1], _p1[2]))
+                _i = _w.index(_b)
+                for _o in _w:
+                    if _o is not _b and not _o.get("manual") and now - _o.get("seen", now) >= 20.0 \
+                            and hav(_o["lat"], _o["lon"], HOME[1], HOME[2]) <= 45.0:
+                        _o.update(ended=True, auto_ended=True, ended_at=now, v=0, status_msg="Локаційно втрачено")
+                        note(f"{ch}: «{cleaned[:40]}» -> лишилась одна, #{_b['id']}; #{_o['id']} знято")
         if 0 <= _i < len(_w):
             ORD_TRACK[0] = _w[_i]["id"]
         if LOST_FIX_RX.search(cleaned) or DOWNED_OR_LOST_ONE_RX.search(cleaned):
@@ -5889,6 +6233,15 @@ def ingest(ts, text, ch="", msg_key=None, reply_ctx=None):
                         continue
                 _out.append(l)
             cleaned = "\n".join(_out)
+    if BARE_NAME and any(_BARE_LINE_RX.match(l) for l in cleaned.split("\n")):
+        cleaned = "\n".join(bare_name_line(l) for l in cleaned.split("\n"))
+    if CITY_WORD_RX.match(cleaned):
+        cleaned = "Курс на Запоріжжя"     # «Напрямок місто»: брало місце з поста-батька («від Річне») і летіло туди
+    LIST_POST[0] = not enumerated and bare_list(cleaned) and not NEW_POST[0] and (
+        any(t["kind"] == "drone" and not t.get("ended") for t in tracks.values())) and not any(
+        t["kind"] == "kab" and not t.get("ended") and now - t.get("seen", 0) < 60 for t in tracks.values()) 
+    if LIST_POST[0]:
+        enumerated = True
     ENUM_POST[0] = (msg_key or f"{ch}/{now}") if enumerated else None
     if enumerated and msg_key is None:
         msg_key = ENUM_POST[0]
@@ -5898,10 +6251,24 @@ def ingest(ts, text, ch="", msg_key=None, reply_ctx=None):
         if len(ln_s) >= 2:
             clauses.extend(split_clauses_by_target_types(ln_s))
 
+    CHAIN_OK[0] = None
+    if _chain_ok and not enumerated and len(clauses) == 1 and ORD_TRACK[0] is not None and _rct is not None and ORD_TRACK[0] == _rct["id"]:
+        _pk = (reply_ctx or {}).get("pid")
+        if sum(1 for t in tracks.values() if not t.get("ended")
+               and any(k == _pk or k.startswith(_pk + ":") for k in t.get("msg_keys", ()))) <= 1:
+            CHAIN_OK[0] = _rct["id"]
+    if REPLY_NEWBORN and CHAIN_OK[0] is None and not enumerated and len(clauses) == 1 and _rct is not None and _rct["kind"] == "drone" \
+            and not _rct.get("ended") and ORD_TRACK[0] == _rct["id"] and not ORD_RX.search(cleaned):
+        # 15.12: «+ новий реактив від Річне» ↩ «Напрямок місто» — курс отримав ІНШИЙ реактив. Відповідь на пост, який щойно
+        # (≤90 с) і народив цю ціль, — про неї (фізичну досяжність перевіряємо, як і раніше).
+        _pk = str((reply_ctx or {}).get("pid") or "")
+        _mk = [str(k) for k in (_rct.get("msg_keys") or ())]
+        if _pk and len(_mk) == 1 and (_mk[0] == _pk or _mk[0].startswith(_pk + ":")) and now - _rct.get("born", 0) <= 90.0:
+            CHAIN_OK[0] = _rct["id"]
     ENUM_ASSIGN.clear()
     if enumerated and ENUM_GLOBAL and len(clauses) > 1 and msg_key:
         try:
-            enum_assign(clauses, msg_key)
+            enum_assign(clauses, msg_key, ch)
         except Exception as e:
             note(f"enum_assign: {e!r}")
     if len(clauses) > 1:
@@ -5914,7 +6281,14 @@ def ingest(ts, text, ch="", msg_key=None, reply_ctx=None):
                 inherited = [(sb, None) for sb, _ in cur_subs] if enumerated else cur_subs
     elif clauses:
         ingest_segment(ts, clauses[0], ch, msg_key=msg_key, reply_ctx=reply_ctx, full_post_has_zp=full_has_zp)
-    ENUM_POST[0] = NEW_POST[0] = ORD_TRACK[0] = None
+    if LIST_CENSUS and msg_key and (LIST_POST[0] or (enumerated and LIST_ENUM_CENSUS and len(clauses) >= LIST_ENUM_CENSUS
+                                                     and not re.search(r"каб|ще\s|нов", cleaned, re.I))):
+        list_census(msg_key, len(clauses))
+    if enumerated and msg_key and len(clauses) > 1:
+        list_remember(ch, msg_key, now)
+    _LIST_CONT.clear()
+    ENUM_POST[0] = NEW_POST[0] = ORD_TRACK[0] = CHAIN_OK[0] = None
+    LIST_POST[0] = False
     ENUM_ASSIGN.clear()
 
 # ───────── ЄДИНИЙ ФІЛЬТР ПОВІДОМЛЕНЬ: дублі, редагування, старі пости ─────────
@@ -6617,7 +6991,171 @@ _ASSIST_SEEN = {}
 ASSIST_TAIL_RX = re.compile(r"@\w+", re.I)
 ASSIST_KIND_RX = re.compile(r"бпла|шах|геран|мопед|🏍|реактив|дрон|каб|ракет|ланцет|молні", re.I)
 
+# ── 15.12 (власник: «він читає лише Очі Всюди, решту ігнорить») ──
+# Так і було: ASSIST_PUSH=0 залишав від постів Черешні/HLEP/Кожана тільки «ціль ще в повітрі», а пости без слова
+# «реактив» («На Гортоп», «Піски-4») відкидались зовсім. А саме вони закривають паузи Очей: 14.12 18:06–18:07 Очі мовчали
+# 76 с, а канали назвали Балабине → Миколаївку → Піски → Гребний → Острів.
+# Тепер: кожен рядок такого поста шукає СВОЮ ціль серед тих, що вже веде радар (ланцюжок відповідей свого каналу →
+# відстань + курс + мовчання), і дає їй МЕТУ — ціль летить туди зі своєю швидкістю, без стрибка. Нової цілі не буде ніколи.
+# Не слухаємо: місце, яке Очі вже назвали про цю ціль (запізнілий повтор); місце, куди вона фізично не встигла б;
+# розворот назад без підтвердження другим постом; будь-що, поки Очі щойно писали про цю ціль.
+ASSIST2 = os.getenv("ASSIST2", "1") == "1"
+ASSIST2_QUIET = float(os.getenv("ASSIST2_QUIET", "12"))        # с: Очі про ціль мовчать хоча б стільки
+ASSIST2_R = float(os.getenv("ASSIST2_R", "10"))                # «вартість» (км + штрафи) — не більше
+ASSIST2_R1 = float(os.getenv("ASSIST2_R1", "22"))              # …якщо ціль на мапі одна і пост точно про реактив
+ASSIST2_GAP = float(os.getenv("ASSIST2_GAP", "3"))             # друга ціль має бути дорожча на стільки
+ASSIST2_ECHO_SEC = float(os.getenv("ASSIST2_ECHO_SEC", "240")) # місце вже називали про цю ціль — запізнілий повтор
+ASSIST2_ECHO_KM = float(os.getenv("ASSIST2_ECHO_KM", "2"))
+ASSIST2_BACK = float(os.getenv("ASSIST2_BACK", "110"))         # розворот більший за це — лише з підтвердженням
+ASSIST2_CONF_SEC = float(os.getenv("ASSIST2_CONF_SEC", "60"))
+ASSIST2_W = float(os.getenv("ASSIST2_W", "0"))                 # частка зсуву самої цілі до місця (0 — лише курс)
+ASSIST2_GOAL_QUIET = float(os.getenv("ASSIST2_GOAL_QUIET", "25"))   # мету, названу Очима, змінюємо лише після такої паузи
+ASSIST2_BAD_RX = re.compile(r"\bкаб|авіабомб|літак|борт|пуск|скид|фпв|fpv|су-?\d|ланцет|молні|ракет|баліст|відбій|вибух|приліт|чисто|"
+                            r"мінус|збит|почул|без\s+фікс|не\s+фікс|дорозвід|розвід|\bдо\s+\d|загроза|наслідк", re.I)
+ASSIST2_FAST = float(os.getenv("ASSIST2_FAST", "1.5"))         # допоміжний канал назвав місце попереду: летимо туди не швидше за стільки × (380 → 570)
+ASSIST2_DEBUG = os.getenv("ASSIST2_DEBUG", "0") == "1"
+_A2_MEM = {}        # msg_key -> id цілі
+_A2_LAST = {}       # канал -> (час, вид): про що писав останнім типізованим постом
+_A2_NAMED = {}      # id цілі -> [(час, lat, lon)]: місця, названі допоміжними каналами
+
+def _a2_point(r):
+    p = r[0] or r[1]
+    if not p or str(p[0]).startswith(("підліт", "між ")) or p[0] in LAUNCH_ONLY_ORIGINS or p[0] in BROAD_REGIONS \
+            or p[0] == HOME[0] or p[0] in GUESS_ORIGINS or p[0] in NEIGHBOR_OBLAST_ORIGINS:
+        return None
+    return p
+
+def assist2(ts, text, ch, msg_key=None, reply_ctx=None):
+    now = time.time()
+    cleaned = clean_post(ASSIST_TAIL_RX.sub(" ", text or ""))
+    if not cleaned or len(cleaned) > 160 or REAL_NEWS_RX.search(cleaned.lower()) or is_news_like(cleaned)[0]:
+        return
+    tl = cleaned.lower()
+    parent = (reply_ctx or {}).get("pid")
+    if re.search(r"рух\s+(?:транспорт|мост)|перекрит", tl):
+        return
+    if ASSIST2_BAD_RX.search(tl):
+        _A2_LAST[ch] = (now, "other")
+        return
+    if GLOBAL_CLEAR_RX.search(tl) or NEGATION_RX.search(tl) or IMPACT.search(tl):
+        return
+    typed = bool(ASSIST_KIND_RX.search(tl)) or "⚠" in (text or "")       # HLEP позначає реактив «⚠️ на Мости»
+    _kctx = False
+    jet, shahed = bool(re.search(r"реактив", tl)), bool(re.search(r"шах|геран|мопед|🏍", tl))
+    if typed:
+        _A2_LAST[ch] = (now, "drone")
+    elif parent not in _A2_MEM and (_A2_LAST.get(ch) or (0, ""))[1] == "other" and now - _A2_LAST[ch][0] <= 240:
+        _kctx = True                  # канал щойно писав про КАБ/FPV/молнію — «На Космос» може бути про них
+    rows = []
+    for ln in cleaned.split("\n"):
+        ln = ln.strip()
+        if not ln:
+            continue
+        r = extract_routes(ln.lower())
+        if len(r) != 1:
+            continue
+        a, b = _a2_point((r[0][0], None)), _a2_point((None, r[0][1]))
+        if a or b:
+            rows.append((a or b, b if a else None, ln))
+    if not rows or len(rows) > 8:
+        return
+    kabs = [k for k in tracks.values() if k["kind"] == "kab" and not k.get("ended")]
+    cands = [t for t in tracks.values() if t["kind"] == "drone" and not t.get("ended") and not t.get("manual")
+             and t.get("sub") not in TACTICAL_SHORT_DRONES and t.get("sub") not in ("recon", "orlan")
+             and now - t.get("seen", 0) <= ASSIST_MAXAGE and not (jet and t.get("sub") not in ("geran3", "drone"))
+             and not (shahed and t.get("sub") == "geran3")]
+    if not cands:
+        return
+    chain_id = _A2_MEM.get(parent) if parent else None
+    cost = []
+    for P, _g, _l in rows:
+        row = {}
+        for t in cands:
+            if left_oblast(t, P, _l) and chain_id != t["id"]:
+                continue
+            c = _list_cost(t, P, now)
+            if c is None:
+                continue
+            if chain_id == t["id"] and len(rows) == 1:
+                c *= 0.4
+            row[t["id"]] = c
+        cost.append(row)
+    used = set()
+    for i in sorted(range(len(rows)), key=lambda i: min(cost[i].values(), default=99)):
+        P, G, ln = rows[i]
+        av = sorted((c, k) for k, c in cost[i].items() if k not in used)
+        _lim = ASSIST2_R1 if (len(cands) == 1 and len(rows) == 1 and (typed or chain_id is not None)) else ASSIST2_R
+        if not av or av[0][0] > _lim or (len(av) > 1 and av[1][0] < av[0][0] + ASSIST2_GAP):
+            if ASSIST2_DEBUG:         # ні до кого або неясно, до кого з двох, — не вгадуємо
+                note(f"{ch} (допоміжний): «{ln[:40]}» -> {'неясно, до кого' if av and av[0][0] <= ASSIST2_R else 'ні до кого'}: " + ", ".join(f"#{k} {c:.1f}" for c, k in av[:3]))
+            continue
+        if not typed and chain_id is None and any(hav(k["lat"], k["lon"], P[1], P[2]) < 12 or (
+                _kctx and _kab_can(k, P) and hav(k["lat"], k["lon"], P[1], P[2]) < 35) for k in kabs):
+            if ASSIST2_DEBUG:
+                note(f"{ch} (допоміжний): «{ln[:40]}» -> може бути про КАБ")
+            continue
+        t = tracks[av[0][1]]
+        used.add(t["id"])
+        if msg_key and len(rows) == 1:
+            _A2_MEM[msg_key] = t["id"]
+            if len(_A2_MEM) > 4000:
+                _A2_MEM.pop(next(iter(_A2_MEM)))
+        _a2_apply(t, P, G, ln, ch, now)
+
+def _a2_apply(t, P, G, ln, ch, now):
+    lf = t.get("last_fix")
+    said = t.get("last_msg_ts") or (lf[2] if lf else 0)      # коли Очі востаннє писали про цю ціль
+    nm = _A2_NAMED.setdefault(t["id"], [])
+    if len(_A2_NAMED) > 300:
+        _A2_NAMED.pop(next(iter(_A2_NAMED)))
+    t["a2_chs"] = sorted(set(t.get("a2_chs") or ()) | {ch})
+    t["seen"] = max(t.get("seen", 0), now)                    # ціль у повітрі — підтверджено
+    echo = any(now - h[2] <= ASSIST2_ECHO_SEC and hav(h[0], h[1], P[1], P[2]) <= ASSIST2_ECHO_KM for h in (t.get("hist") or [])) \
+        or any(now - h[0] <= ASSIST2_ECHO_SEC and now - h[0] > 25 and hav(h[1], h[2], P[1], P[2]) <= ASSIST2_ECHO_KM for h in nm)
+    if echo:
+        return note(f"{ch} (допоміжний): «{ln[:40]}» -> #{t['id']} там уже була, лише підтверджено")
+    if now - said < ASSIST2_QUIET:
+        return note(f"{ch} (допоміжний): «{ln[:40]}» -> #{t['id']}: Очі щойно писали, не чіпаю")
+    g = t.get("goal")
+    named = bool(g and not str(g[0]).startswith("курс") and not t.get("holding") and not t.get("a2_goal"))
+    d = hav(t["lat"], t["lon"], P[1], P[2])
+    if named:
+        if hav(g[1], g[2], P[1], P[2]) <= 2.0:
+            return note(f"{ch} (допоміжний): «{ln[:40]}» -> #{t['id']} туди й летить, підтверджено")
+        if now - said < ASSIST2_GOAL_QUIET:
+            return
+    turn = abs(ang(brg(t["lat"], t["lon"], P[1], P[2]) - t["hdg"])) if t.get("hdg") is not None and d > 1.0 else 0.0
+    if turn > ASSIST2_BACK:
+        pd = t.get("a2_pend")
+        t["a2_pend"] = (P[1], P[2], now)
+        if not (pd and now - pd[2] <= ASSIST2_CONF_SEC and hav(pd[0], pd[1], P[1], P[2]) <= 5.0 and now - pd[2] >= 2):
+            return note(f"{ch} (допоміжний): «{ln[:40]}» -> #{t['id']} назад ({round(turn)}°) — чекаю підтвердження")
+    t.pop("a2_pend", None)
+    nm.append((now, P[1], P[2]))
+    del nm[:-12]
+    if ASSIST2_W > 0 and d >= 1.0:
+        t["lat"] += (P[1] - t["lat"]) * ASSIST2_W
+        t["lon"] += (P[2] - t["lon"]) * ASSIST2_W
+        d = hav(t["lat"], t["lon"], P[1], P[2])
+    goal = P if d > 0.8 else G
+    if goal and hav(t["lat"], t["lon"], goal[1], goal[2]) > 0.8:
+        for k in _GUESS_FLAGS + ("passed_goal",):
+            t.pop(k, None)
+        t["goal"], t["to_name"], t["holding"], t["loiter"] = goal, goal[0], False, False
+        t["hdg"] = t["thdg"] = brg(t["lat"], t["lon"], goal[1], goal[2])
+        t["a2_goal"] = True
+        t["status_msg"] = None
+        t["v"] = t.get("v") or (SUB.get(t["sub"]) or {}).get("v", 185)
+        t["fix_seq"] = t.get("fix_seq", 1) + 1
+    t["afix"] = (P[1], P[2], now, ch)
+    t["ls"] = now
+    note(f"{ch} (допоміжний): «{ln[:40]}» -> уточнено курс #{t['id']} на {P[0]} ({round(d, 1)} км)")
+
 def assist_ingest(ts, text, ch, msg_key=None, reply_ctx=None):
+    if ASSIST2:
+        for t in tracks.values():
+            step(t, time.time())
+        return assist2(ts, text, ch, msg_key=msg_key, reply_ctx=reply_ctx)
     now = time.time()
     raw = ASSIST_TAIL_RX.sub(" ", text or "")
     cleaned = clean_post(raw)
@@ -8115,6 +8653,28 @@ async def poll(s, ch):
             backoff = min(20.0, max(1.0, backoff * 2))
         await asyncio.sleep(POLL + backoff + (3.0 if rt_state["on"] else 0.0))   # real-time працює — веб-вітрина лише як страховка
 
+def manual_fix(t, ola, olo, now):
+    """15.12 (власник: «ставлю його на Кічкас, а він летить на Дніпропетровщину»). Перенесення мінялo лише картинку: мета і «остання
+    справжня точка» лишались старі, ціль розверталась назад, а наступний пост («Мости») вважався для неї недосяжним."""
+    if t.get("kind") != "drone" or t.get("ended"):
+        return
+    t["prev_fix"] = t.get("last_fix")
+    t["last_fix"] = (t["lat"], t["lon"], now)
+    _hist_add(t, t["lat"], t["lon"], now)
+    t.pop("pend", None)
+    mv = hav(ola, olo, t["lat"], t["lon"])
+    g = t.get("goal")
+    h = t.get("hdg")
+    named = g and not str(g[0]).startswith("курс") and g[0] not in NEIGHBOR_OBLAST_ORIGINS and g[0] not in BROAD_REGIONS
+    if named and not (h is not None and hav(t["lat"], t["lon"], g[1], g[2]) > 1.0
+                      and abs(ang(brg(t["lat"], t["lon"], g[1], g[2]) - h)) > 100.0):
+        return                                # назване місце ще попереду — летить до нього
+    if h is None and mv >= 1.0:
+        h = brg(ola, olo, t["lat"], t["lon"])
+    if h is None or t.get("loiter"):
+        return
+    _motion_straight(t, (nearest_place_name(t["lat"], t["lon"]), t["lat"], t["lon"]), h, now)
+
 async def sim_endpoint(req):
     try:
         data = await req.json()          # доступ: лише власник (перевіряє access.guard)
@@ -8145,9 +8705,11 @@ async def sim_endpoint(req):
             if t and mv.get("lat") is not None and mv.get("lon") is not None:
                 now = time.time()
                 nla, nlo = float(mv["lat"]), float(mv["lon"])
+                _ola, _olo = t["lat"], t["lon"]
                 t["lat"], t["lon"] = nla, nlo
                 if t.get("holding") or not t.get("goal"):
                     t["o"] = (nla, nlo)
+                manual_fix(t, _ola, _olo, now)
                 t["ls"] = now
                 t["seen"] = now
                 t["fix_seq"] = t.get("fix_seq", 1) + 1

@@ -4050,6 +4050,8 @@ function stepTruth(a, t, dt) {
   let left = ((t.v || 0) * dt) / 3600;
   for (let i = 0; i < 4 && left > 1e-7 && truthMoving(a, t); i++) {
     const rem = hav(a.tLat, a.tLon, a.goal[0], a.goal[1]);
+    // 15.12: балістика летіла «боком» повз точку курсу: сервер дає курс, округлений до 1° (на 300 км — промах на кілометри)
+    if (t.kind === 'missile' && rem > 0.5 && !(t.to && String(t.to).startsWith('курс'))) a.tHdg = brg(a.tLat, a.tLon, a.goal[0], a.goal[1]);
     if (rem > left && rem > 0.15) {
       const np = fwd(a.tLat, a.tLon, a.tHdg, left);
       a.tLat = np[0]; a.tLon = np[1];
@@ -4095,6 +4097,8 @@ const FOLLOW_LEAD_S = 5;
 function updateDisplay(a, t, dt) {
   if (a.tLat == null || dt <= 0) return;
   if (a.lat == null) { snapDisplay(a); return; }
+  // ракета ~1,8 км/с: «переслідувач» із поворотом 8°/с давав віраж радіусом 13 км. Значок — рівно на лінії польоту, носом на ціль.
+  if (t.kind === 'missile') { snapDisplay(a); a.vd = null; a.fixJump = false; return; }
   const v = Math.max(20, Number(t.v) || 185), vks = v / 3600;
   const rate = turnRateOf(t);
   const moving = truthMoving(a, t);
@@ -4364,7 +4368,8 @@ let skewMin = null, netLag = 0;
 function srvPosOf(t) {
   if (!t.ended && t.v > 0 && !t.holding && !t.loiter && t.goal && t.hdg != null && netLag > 0.05) {
     const rem = hav(t.lat, t.lon, t.goal[0], t.goal[1]);
-    return fwd(t.lat, t.lon, t.hdg, Math.min(rem, t.v * netLag / 3600));
+    const h = (t.kind === 'missile' && !(t.to && String(t.to).startsWith('курс'))) ? brg(t.lat, t.lon, t.goal[0], t.goal[1]) : t.hdg;
+    return fwd(t.lat, t.lon, h, Math.min(rem, t.v * netLag / 3600));
   }
   return [t.lat, t.lon];
 }
