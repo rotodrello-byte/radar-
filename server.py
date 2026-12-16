@@ -5456,7 +5456,7 @@ def view(t, now):
     is_hold = bool(t.get("holding") or t.get("loiter"))
     hdg_out = round(t["hdg"]) if t["hdg"] is not None else None
     thdg_out = round(t["thdg"]) if t.get("thdg") is not None else hdg_out
-    chs = sorted(t.get("channels") or [])
+    chs = sorted(t.get("srcs") or t.get("channels") or [])
 
     clean_frm = t["frm"]
     raw_to = t.get("to_name") or (g[0] if g else None)
@@ -7511,6 +7511,280 @@ async def news_add_endpoint(req):
     await _news_save()
     return web.json_response({"ok": True, "item": item, "items": news["items"]})
 
+# ───────── НАЛАШТУВАННЯ АДМІНКИ: канали й статистика відвідувань (16.12) ─────────
+# Канали: ролі, які власник виставив у /admin → «Канали». Статистика: скільки людей на радарі зараз і скільки заходило.
+# Людину впізнаємо за випадковим номером, який браузер вигадує собі сам (localStorage); зберігаємо лише його хеш — ні IP,
+# ні імен. Лежить у файлі та в «Збережених повідомленнях» Telegram, бо диск Render стирається при кожному перезапуску.
+ADMIN_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin_state.json")
+ADMIN_TG_TAG = "ZPRADARADMIN"
+VISIT_GAP = 30 * 60.0                                # с: повернувся пізніше — це новий візит
+VISIT_MAX_PEOPLE = 60000
+admin_store = {"tg_msg": None, "tg_loaded": False, "dirty": False, "src_changed": False, "saved": 0.0, "err": None}
+visits = {"since": int(time.time()), "total": 0, "peak": 0, "peak_ts": 0, "people": {}, "days": {}, "hours": {}}
+_online = {}                                         # хеш людини -> скільки відкритих з'єднань
+_last_here = {}                                      # хеш людини -> коли востаннє була на радарі
+try:
+    from zoneinfo import ZoneInfo
+    _KYIV = ZoneInfo("Europe/Kyiv")
+except Exception:
+    _KYIV = None
+
+def _kyiv_dt(ts):
+    import datetime as _dt
+    if _KYIV:
+        return _dt.datetime.fromtimestamp(ts, _KYIV)
+    u = _dt.datetime.fromtimestamp(ts, _dt.timezone.utc)  # без бази поясів (Windows): літній час — з останньої неділі березня до жовтня
+    last = lambda m: max(d for d in range(25, 32) if _dt.date(u.year, m, d).weekday() == 6)
+    summer = (u.month, u.day, u.hour) >= (3, last(3), 1) and (u.month, u.day, u.hour) < (10, last(10), 1)
+    return u.astimezone(_dt.timezone(_dt.timedelta(hours=3 if summer else 2)))
+
+def visitor_id(req):
+    v = str(req.query.get("v") or "")
+    if not re.match(r"^[A-Za-z0-9_-]{12,48}$", v):
+        v = access._client_ip(req) + "|" + req.headers.get("User-Agent", "")[:200]
+    import hashlib
+    return hashlib.sha256(b"zp-visit|" + access.SECRET + v.encode()).hexdigest()[:12]
+
+def visit_sample(now=None):
+    """Найбільше людей одночасно — за годину, за добу й за весь час."""
+    n = len(_online)
+    if not n:
+        return
+    now = now or time.time()
+    k = _kyiv_dt(now)
+    d = visits["days"].setdefault(k.strftime("%Y-%m-%d"), {"people": 0, "visits": 0, "peak": 0})
+    h = k.strftime("%Y-%m-%d %H")
+    if n > visits["hours"].get(h, 0):
+        visits["hours"][h] = n
+        admin_store["dirty"] = True
+    d["peak"] = max(d["peak"], n)
+    if n > visits["peak"]:
+        visits["peak"], visits["peak_ts"] = n, int(now)
+
+def visit_open(pid, now=None):
+    now = now or time.time()
+    day = _kyiv_dt(now).strftime("%Y-%m-%d")
+    d = visits["days"].setdefault(day, {"people": 0, "visits": 0, "peak": 0})
+    if pid not in _online and now - _last_here.get(pid, 0) > VISIT_GAP:
+        visits["total"] += 1
+        d["visits"] += 1
+    rec = visits["people"].get(pid)
+    if rec is None:
+        if len(visits["people"]) < VISIT_MAX_PEOPLE:
+            visits["people"][pid] = [day, day]
+            d["people"] += 1
+    elif rec[1] != day:
+        rec[1] = day
+        d["people"] += 1
+    _online[pid] = _online.get(pid, 0) + 1
+    _last_here[pid] = now
+    admin_store["dirty"] = True
+    visit_sample(now)
+
+def visit_close(pid, now=None):
+    n = _online.get(pid, 0) - 1
+    if n > 0:
+        _online[pid] = n
+    else:
+        _online.pop(pid, None)
+    _last_here[pid] = now or time.time()
+    if len(_last_here) > 5000:
+        old = time.time() - VISIT_GAP
+        for k in [k for k, v in _last_here.items() if v < old and k not in _online]:
+            _last_here.pop(k, None)
+
+def _admin_merge(data):
+    """Збережене раніше + те, що накопичилось від запуску сервера."""
+    if not admin_store["src_changed"]:
+        for c, r in (data.get("channels") or {}).items():
+            if r in SRC_ROLES and re.match(r"^[A-Za-z0-9_]{4,40}$", str(c)):
+                src_cfg[c] = r
+        src_apply()
+    o = data.get("visits") or {}
+    if not o:
+        return
+    visits["since"] = min(visits["since"], int(o.get("since") or visits["since"]))
+    visits["total"] += int(o.get("total") or 0)
+    if int(o.get("peak") or 0) >= visits["peak"]:
+        visits["peak"], visits["peak_ts"] = int(o.get("peak") or 0), int(o.get("peak_ts") or 0)
+    both = set(visits["people"]) & set(o.get("people") or {})
+    dup = {}
+    for p in both:                                   # людина вже порахована за цей день до перезапуску
+        a, b = visits["people"][p], o["people"][p]
+        if a[1] == b[1]:
+            dup[a[1]] = dup.get(a[1], 0) + 1
+        visits["people"][p] = [min(a[0], b[0]), max(a[1], b[1])]
+    for p, v in (o.get("people") or {}).items():
+        visits["people"].setdefault(p, list(v))
+    for k, v in (o.get("days") or {}).items():
+        d = visits["days"].setdefault(k, {"people": 0, "visits": 0, "peak": 0})
+        d["people"] = max(0, d["people"] + int(v.get("people", 0)) - dup.get(k, 0))
+        d["visits"] += int(v.get("visits", 0))
+        d["peak"] = max(d["peak"], int(v.get("peak", 0)))
+    for k, v in (o.get("hours") or {}).items():
+        visits["hours"][k] = max(visits["hours"].get(k, 0), int(v))
+
+async def admin_save(only_file=False):
+    for key, keep in (("days", 400), ("hours", 24 * 15)):
+        for k in sorted(visits[key])[:-keep]:
+            visits[key].pop(k, None)
+    data = json.dumps({"channels": src_cfg, "visits": visits}, ensure_ascii=False, separators=(",", ":"))
+    client = RT_CLIENT[0]
+    if access.TG_CONFIGURED and not admin_store["tg_loaded"]:
+        admin_store["err"] = "чекаю на Telegram — до того зміни живуть лише до перезапуску"
+        return False                                 # старе ще не прочитано: запис зараз затер би його
+    admin_store["dirty"] = False
+    try:
+        with open(ADMIN_STATE_FILE + ".tmp", "w", encoding="utf-8") as fh:
+            fh.write(data)
+        os.replace(ADMIN_STATE_FILE + ".tmp", ADMIN_STATE_FILE)
+        admin_store.update(err=None, saved=time.time())
+    except Exception as e:
+        admin_store["err"] = f"файл: {e!r}"[:150]
+    if client and admin_store["tg_loaded"] and not only_file:
+        try:
+            buf = io.BytesIO(data.encode("utf-8"))
+            buf.name = "zp_radar_admin.json"
+            msg = await asyncio.wait_for(client.send_file("me", buf, caption=ADMIN_TG_TAG + " — канали й статистика радара, не видаляйте",
+                                                          force_document=True, silent=True), 20)
+            old, admin_store["tg_msg"] = admin_store["tg_msg"], msg.id
+            admin_store.update(err=None, saved=time.time())
+            if old:
+                try:
+                    await client.delete_messages("me", [old])
+                except Exception:
+                    pass
+        except Exception as e:
+            admin_store.update(dirty=True, err=hide_secrets(f"Telegram: {e!r}")[:150])
+            return False
+    return True
+
+async def admin_store_loop():
+    if not access.TG_CONFIGURED:
+        try:
+            with open(ADMIN_STATE_FILE, encoding="utf-8") as fh:
+                _admin_merge(json.load(fh))
+            ensure_polls()
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            print("адмінка: файл:", repr(e)[:120])
+    while access.TG_CONFIGURED and not admin_store["tg_loaded"]:
+        client = RT_CLIENT[0]
+        if client:
+            try:
+                found = []
+                async for m in client.iter_messages("me", search=ADMIN_TG_TAG, limit=10):
+                    if getattr(m, "file", None):
+                        found.append(m)
+                if found:
+                    newest = max(found, key=lambda m: m.id)
+                    _admin_merge(json.loads((await client.download_media(newest, bytes)).decode("utf-8")))
+                    admin_store["tg_msg"] = newest.id
+                admin_store["tg_loaded"] = True
+                admin_store["err"] = None
+                ensure_polls()
+                for c in CHANNELS:
+                    if c not in SRC_DEFAULT:
+                        asyncio.create_task(rt_join(c))
+                if admin_store["src_changed"]:
+                    await admin_save()
+                break
+            except Exception as e:
+                print("адмінка: читання з Telegram:", hide_secrets(repr(e))[:120])
+        await asyncio.sleep(5)
+    while True:
+        await asyncio.sleep(60)
+        visit_sample()
+        if admin_store["dirty"] and time.time() - admin_store["saved"] > 600:
+            await admin_save()
+
+_polls = {}                                          # канал -> задача читання t.me/s
+_POLL_HTTP = [None]
+
+def ensure_polls():
+    """Кожен увімкнений канал має рівно одного читача; вимкнений канал poll() покидає сам."""
+    if _POLL_HTTP[0] is None:
+        return
+    for c in CHANNELS + [x for x in ASSIST_CHANNELS if x not in CHANNELS]:
+        if c not in _polls or _polls[c].done():
+            _polls[c] = asyncio.create_task(poll(_POLL_HTTP[0], c))
+
+def src_set(ch, role):
+    for c in list(src_cfg):                          # @Name і @name — той самий канал
+        if c.lower() == ch.lower():
+            ch = c
+    if role == "delete":
+        if ch in SRC_DEFAULT:
+            role = "off"
+        else:
+            src_cfg.pop(ch, None)
+            stats.pop(ch, None)
+    if role in SRC_ROLES:
+        src_cfg[ch] = role
+    src_apply()
+    admin_store["src_changed"] = True
+    admin_store["dirty"] = True
+    ensure_polls()
+    if ch in CHANNELS:
+        asyncio.create_task(rt_join(ch))
+    return ch
+
+def channels_view():
+    now = time.time()
+    out = []
+    for c, role in sorted(src_cfg.items(), key=lambda kv: (SRC_ROLES.index(kv[1]), kv[0].lower())):
+        st = stats.get(c, {})
+        on = [t for t in tracks.values() if not t.get("ended") and (c in (t.get("srcs") or ()) or c in (t.get("channels") or ()))]
+        ok_ts = max(_SRC_OK.get(c, 0.0), (st.get("checked_ts") or 0.0) if st.get("http") == 200 else 0.0)
+        out.append({"name": c, "role": role, "default": c in SRC_DEFAULT, "relay": c.lower() == RELAY_FROM and RELAY_ON,
+                    "ok": role != "off" and now - ok_ts <= SRC_STALE_SEC, "age": int(now - ok_ts) if ok_ts else None,
+                    "err": str(st.get("error") or "")[:120], "last": str(st.get("last_post") or "")[:160],
+                    "lag": lag_stats.get(c), "realtime": bool(st.get("realtime") and rt_state["on"]), "tracks": len(on)})
+    return out
+
+def _store_view():
+    return {"err": admin_store["err"], "pending": bool(access.TG_CONFIGURED and not admin_store["tg_loaded"])}
+
+async def admin_channels(req):
+    return web.json_response({"ok": True, "channels": channels_view(), "store": _store_view(),
+                              "telegram": bool(rt_state["on"])}, headers={"Cache-Control": "no-store"})
+
+async def admin_channels_set(req):
+    """Лише власник (шлях /admin/api/ захищає access.guard)."""
+    try:
+        d = await req.json()
+    except Exception:
+        d = {}
+    ch = re.sub(r"^.*t\.me/(?:s/)?|@", "", str(d.get("name") or "").strip()).split("?")[0].strip("/").split("/")[0]
+    role = str(d.get("role") or "")
+    if not re.match(r"^[A-Za-z0-9_]{4,40}$", ch):
+        return web.json_response({"ok": False, "error": "Не схоже на канал. Приклад: @kanal або t.me/kanal"}, status=400)
+    if role not in SRC_ROLES + ("delete",):
+        return web.json_response({"ok": False, "error": "Невідомий режим"}, status=400)
+    if len(src_cfg) >= 25 and role != "delete" and ch.lower() not in {c.lower() for c in src_cfg}:
+        return web.json_response({"ok": False, "error": "Забагато каналів (найбільше 25)"}, status=400)
+    src_set(ch, role)
+    saved = await admin_save()
+    await push()
+    return web.json_response({"ok": True, "saved": saved, "channels": channels_view(), "store": _store_view()})
+
+async def admin_stats(req):
+    now = time.time()
+    visit_sample(now)
+    day = lambda back: _kyiv_dt(now - back * 86400).strftime("%Y-%m-%d")
+    zero = {"people": 0, "visits": 0, "peak": 0}
+    days = [dict(visits["days"].get(day(i), zero), day=day(i)) for i in range(29, -1, -1)]
+    wk = {day(i) for i in range(7)}
+    hk = [_kyiv_dt(now - i * 3600).strftime("%Y-%m-%d %H") for i in range(23, -1, -1)]
+    return web.json_response({
+        "ok": True, "online": len(_online), "tabs": len(clients), "people": len(visits["people"]), "visits": visits["total"],
+        "peak": visits["peak"], "peak_ts": visits["peak_ts"], "since": visits["since"], "today": days[-1], "yesterday": days[-2],
+        "week_people": sum(1 for v in visits["people"].values() if v[1] in wk),
+        "new_today": sum(1 for v in visits["people"].values() if v[0] == day(0)),
+        "days": days, "hours": [{"h": h[-2:], "n": visits["hours"].get(h, 0)} for h in hk], "push": len(push_subs),
+        "store": _store_view()}, headers={"Cache-Control": "no-store"})
+
 # ───────── ДОПОМІЖНИЙ КАНАЛ (напр. operatyvnohlep): лише уточнює цілі основного, НОВИХ НЕ СТВОРЮЄ ─────────
 # Основний канал — єдине джерело цілей. Пост допоміжного каналу: «БпЛА від Полуторки на Космос» — шукаємо ОДНУ
 # ціль основного каналу того ж типу поруч (однозначно), і лише підсуваємо її до названої точки / даємо курс,
@@ -7834,6 +8108,154 @@ def assist_ingest(ts, text, ch, msg_key=None, reply_ctx=None):
     note(f"{ch} (допоміжний): «{cleaned[:50]}» -> уточнено ціль #{t['id']} ({round(d0, 1)} км)")
 
 
+# ───────── ДЖЕРЕЛА Й ПРІОРИТЕТИ (16.12, власник: «читай мій канал, він ще пріоритетніший за Очі») ─────────
+# main  — головний: його пост діє завжди;
+# base  — основний: повний розбір, але те, що головний уже сказав (місце / вибух / нова ціль), не повторює;
+# extra — додатковий: нову ціль заводить, лише коли поруч нічого нема (RADAR_AUX_CHANNELS);
+# help  — лише уточнює курс наявних цілей (ASSIST_CHANNELS); off — не читаємо.
+# main і base пишуть про ті самі цілі з різницею в секунди, тому розбирач бачить їх як ОДНУ розмову (SRC_CTX):
+# «Острів» головного продовжує «Реактив на Піски» Очей. Повтор того самого місця іншим каналом — підтвердження, а не нова точка.
+MAIN_CHANNELS = [c.strip().lstrip("@") for c in os.getenv("RADAR_MAIN_CHANNEL", "operativnoradarzp").split(",") if c.strip() and c.strip() != "-"]
+SRC_ROLES = ("main", "base", "extra", "help", "off")
+SRC_CTX = "ефір"
+SRC_FUSE = os.getenv("SRC_FUSE", "1") == "1"
+ECHO_SEC = float(os.getenv("ECHO_SEC", "100"))
+ECHO_KM = float(os.getenv("ECHO_KM", "2.0"))
+ECHO_END_SEC = float(os.getenv("ECHO_END_SEC", "75"))
+PRI_SEC = float(os.getenv("PRI_SEC", "25"))          # с: стільки точка головного «сильніша» за іншу точку основного (0 — вимкнути)
+PRI_KM = float(os.getenv("PRI_KM", "12"))
+src_cfg = {}
+for _c in MAIN_CHANNELS: src_cfg.setdefault(_c, "main")
+for _c in PRIMARY_CHANNELS: src_cfg.setdefault(_c, "base")
+for _c in AUX_CHANNELS: src_cfg.setdefault(_c, "extra")
+for _c in ASSIST_CHANNELS: src_cfg.setdefault(_c, "help")
+
+def src_apply():
+    """Списки, якими користується решта коду, — з src_cfg (міняємо на місці, щоб усі бачили нове)."""
+    by = lambda *r: sorted((c for c, v in src_cfg.items() if v in r), key=lambda c: SRC_ROLES.index(src_cfg[c]))
+    PRIMARY_CHANNELS[:] = by("main", "base")
+    AUX_CHANNELS[:] = by("extra")
+    CHANNELS[:] = by("main", "base", "extra")
+    ASSIST_CHANNELS[:] = by("help")
+src_apply()
+SRC_DEFAULT = dict(src_cfg)                          # канали «з коробки»: їх можна вимкнути, але не видалити
+
+SRC_REPLY = [None]   # ключ поста іншого каналу, відповіддю на який вважаємо поточний
+_SRC_NAMED = []      # [час, канал, ключ поста, lat, lon, це_місце, хто вже повторив]
+_SRC_END = []        # [час, канал, id цілі, хто вже повторив]
+SRC_NOISE_RX = re.compile(r"рух\w*\s+(?:мост|транспорт)|перекрит\w*|писати\s+(?:у|в)\s+бот|до\s+кінця\s+доби|тривога\s+(?:через|🔴)|^\W*повітряна\s+тривога", re.I)
+END_SHORT_RX = re.compile(r"^\W*(?:ще\s+|був\s+|цей\s+|попередньо\s+)*(?:вибух\w*|вдарив\w*|почули|мінус\w*|збит\w*|підтверджено\s+як\s+збит\w*|зник\w*|не\s+фіксу\w*|без\s+фіксац\w*)(?:\W+(?:почули|вибух))?\W*$", re.I)
+
+def _src_rows(text):
+    rows, loose = [], False
+    for ln in (clean_post(text) or "").split("\n"):
+        if not re.search(r"[а-яіїєґ]{3}", ln.lower()):
+            continue
+        r = extract_routes(ln.lower())
+        if len(r) != 1 or not (r[0][0] or r[0][1]):
+            loose = True
+            continue
+        a, b = r[0][0], r[0][1]
+        p = a or b
+        if str(p[0]).startswith("підліт") or p[0] in BROAD_REGIONS or p[0] in GUESS_ORIGINS or p[0] == HOME[0]:
+            loose = True
+            continue
+        rows.append((p, bool(a), b if a else None))
+    return rows, loose
+
+def _src_link(key, msg_key, now):
+    """Пост-повтор: дописуємо його ключ цілі, про яку вже сказав інший канал, — відповіді на нього підуть куди треба."""
+    for t in tracks.values():
+        if any(str(k) == key or str(k).startswith(key + ":") for k in t.get("msg_keys", ())):
+            t["seen"] = max(t.get("seen", 0), now)
+            try:
+                t["msg_keys"].add(msg_key)
+            except AttributeError:
+                t["msg_keys"].append(msg_key)
+            return t
+    return None
+
+def src_gate(text, ch, msg_key, now):
+    """Повертає (текст до розбору | None, рядки поста)."""
+    _SRC_NAMED[:] = [q for q in _SRC_NAMED if now - q[0] <= ECHO_SEC]
+    _SRC_END[:] = [q for q in _SRC_END if now - q[0] <= ECHO_END_SEC]
+    text = re.sub(r"(?i)відбій\s+не\s*на\s*довго\W*", "", text)      # «відбій не на довго, реактив на Дніпрорудне» — НЕ відбій
+    cleaned = clean_post(text) or ""
+    if SRC_NOISE_RX.search(cleaned):
+        note(f"{ch}: «{cleaned[:50]}» -> не про ціль, пропуск")
+        return None, []
+    if END_SHORT_RX.match(cleaned):
+        for q in _SRC_END:
+            if q[1] != ch and ch not in q[3] and (now - q[0] <= 25 or not re.match(r"^\W*ще\b", cleaned, re.I)):
+                q[3].add(ch)
+                note(f"{ch}: «{cleaned[:40]}» -> це вже сказав @{q[1]}, іншу ціль не чіпаю")
+                return None, []
+        return text, []
+    rows, loose = _src_rows(text)
+    hit = []
+    for p, is_pos, g in rows:
+        q = next((q for q in reversed(_SRC_NAMED) if q[1] != ch and ch not in q[6] and hav(q[3], q[4], p[1], p[2]) <= ECHO_KM
+                  and (q[5] or not is_pos)), None)
+        hit.append(q if not g else None)
+    if rows and not loose and all(hit):
+        for q in hit:
+            q[6].add(ch)
+            if msg_key:
+                _src_link(q[2], msg_key, now)
+        note(f"{ch}: «{cleaned[:40]}» -> це місце щойно назвав @{hit[0][1]}, підтверджено")
+        return None, []
+    if PRI_SEC > 0 and src_cfg.get(ch) == "base" and len(rows) == 1 and not loose and rows[0][1] and not rows[0][2] and not EXPLICIT_NEW_RX.search(cleaned):
+        # пріоритет: головний щойно поставив цю саму ціль в інше місце поруч — старіша точка основного її назад не тягне
+        p = rows[0][0]
+        q = next((q for q in reversed(_SRC_NAMED) if q[1] != ch and src_cfg.get(q[1]) == "main" and q[5] and now - q[0] <= PRI_SEC), None)
+        if q and hav(q[3], q[4], p[1], p[2]) <= PRI_KM and sum(1 for t in tracks.values() if t["kind"] == "drone" and not t.get("ended")
+                                                               and hav(t["lat"], t["lon"], p[1], p[2]) <= PRI_KM) == 1:
+            if msg_key:
+                _src_link(q[2], msg_key, now)
+            note(f"{ch}: «{cleaned[:40]}» -> головний @{q[1]} щойно дав іншу точку, лишаю його")
+            return None, []
+    isnew = bool(EXPLICIT_NEW_RX.search(cleaned))
+    typed = bool(re.search(r"реактив|бпла|шах|геран", cleaned, re.I)) and not ORD_RX.search(cleaned) and not re.match(r"^\W*(?:цей|\d)", cleaned, re.I)
+    if len(rows) <= 1 and not loose and len(cleaned) <= 120 and (isnew or (typed and rows and not rows[0][1])) or (
+            isnew and not rows and HOME[0].lower() in cleaned.lower()):
+        # «Вільнянськ новий реактив» / «Реактив на Володимирівське», а інший канал завів цю ціль хвилину тому — та сама
+        P = rows[0][0] if rows else HOME
+        best = None
+        for t in tracks.values():
+            if t.get("ended") or t["kind"] != "drone" or now - t.get("born", 0) > 150 or not t.get("srcs") or ch in t["srcs"] or not t.get("msg_keys"):
+                continue
+            pts = [(t["lat"], t["lon"])] + ([(t["goal"][1], t["goal"][2])] if t.get("goal") else [])
+            d = min(hav(P[1], P[2], a, b) for a, b in pts)
+            if d <= (15.0 if rows else 45.0) and (best is None or d < best[0]):
+                best = (d, t)
+        if best:
+            t = best[1]
+            note(f"{ch}: «{cleaned[:40]}» -> це #{t['id']}, про нього щойно сказав інший канал")
+            SRC_REPLY[0] = re.sub(r":.*$", "", str(next(iter(t["msg_keys"]))))
+            return re.sub(r"(?i)\+\s*(?=\d|ще)|\bще\s+(?:один|одна|1)\b|\bнов(?:ий|а|і)\b|\bчергов\w+\b|\bнаступн\w+\b", " ", text), rows
+    return text, rows
+
+def src_after(rows, ch, msg_key, now, before_end):
+    for p, is_pos, g in rows:
+        _SRC_NAMED.append([now, ch, str(msg_key), p[1], p[2], is_pos, set()])
+        if g and g[0] not in BROAD_REGIONS and g[0] != HOME[0]:
+            _SRC_NAMED.append([now, ch, str(msg_key), g[1], g[2], False, set()])
+    for t in tracks.values():
+        if t.get("ended") and t["id"] not in before_end and now - t.get("ended_at", 0) <= 30:
+            _SRC_END.append([now, ch, t["id"], set()])
+        if msg_key and any(str(k) == str(msg_key) or str(k).startswith(str(msg_key) + ":") for k in t.get("msg_keys", ())):
+            t["srcs"] = sorted(set(t.get("srcs") or ()) | {ch})
+
+def relay_own_post(text, ch, msg_key):
+    """Пост, який у наш канал щойно переслав САМ радар (копія Очей), джерелом не вважаємо — інакше він читав би сам себе."""
+    if ch.lower() != RELAY_CHAT.lstrip("@").lower() or not msg_key:
+        return False
+    mid = str(msg_key).split("/")[-1].split(":")[0]
+    if any(str(v) == mid for v in list(relay_map.values())[-300:]):
+        return True
+    n = lambda x: re.sub(r"[\W_]+", " ", (x or "").lower()).strip()
+    return any(x.startswith("✓ ") and n(x[2:]) == n(text)[:len(n(x[2:]))] and n(x[2:]) for x in relay_state["last"][-4:])
+
 async def process(s, ts, text, ch, msg_key=None, reply_ctx=None):
     _before_ids = set(tracks)
     _relay = None
@@ -7843,12 +8265,29 @@ async def process(s, ts, text, ch, msg_key=None, reply_ctx=None):
         if acc is None:
             return
         text, ts, is_edit = acc
+        _role = src_cfg.get(ch)
+        if _role == "off" or relay_own_post(text, ch, msg_key):
+            return
         if ch in ASSIST_CHANNELS:
             if not is_edit:
                 assist_ingest(ts, text, ch, msg_key=msg_key, reply_ctx=reply_ctx)
             return
         # копія в наш канал — ПІСЛЯ розбору радаром (див. finally): так прогноз «ймовірно далі» бачить, куди йде ціль
         _relay = (text, ts, ch, msg_key, reply_ctx, is_edit)
+        if SRC_FUSE and _role in ("main", "base") and not is_edit:
+            _now = time.time()
+            SRC_REPLY[0] = None
+            _tx, _rows = src_gate(text, ch, msg_key, _now)
+            if _tx is None:
+                await push()
+                return
+            _dead = {i for i, t in tracks.items() if t.get("ended")}
+            if SRC_REPLY[0]:
+                _pc = clean_post((processed.get(SRC_REPLY[0]) or ("", ""))[1]).lower()
+                reply_ctx = {"subs": detect(_pc), "routes": extract_routes(_pc), "text": _pc, "pid": SRC_REPLY[0]}
+            await _process_body(s, ts, _tx, ch, msg_key, reply_ctx, is_edit, old_full, _before_ids)
+            src_after(_rows, ch, msg_key, _now, _dead)
+            return
         await _process_body(s, ts, text, ch, msg_key, reply_ctx, is_edit, old_full, _before_ids)
     except Exception as e:
         import traceback
@@ -7880,6 +8319,9 @@ async def _process_body(s, ts, text, ch, msg_key, reply_ctx, is_edit, old_full, 
             _lg.append(max(0.0, time.time() - ts))
             del _lg[:-10]
             lag_stats[ch] = round(sorted(_lg)[len(_lg) // 2], 1)      # медіана останніх 10, а не один випадковий пост
+        _ch_real = ch
+        if SRC_FUSE and src_cfg.get(ch) in ("main", "base"):
+            ch = SRC_CTX                         # головний і основний — одна розмова
         cleaned = drop_aircraft(cleaned, ch, ts, msg_key=msg_key, reply_ctx=reply_ctx)      # літаки/борти не потрапляють ні в ШІ, ні в звичайний розбір
         if not cleaned:
             await push()
@@ -7887,7 +8329,7 @@ async def _process_body(s, ts, text, ch, msg_key, reply_ctx, is_edit, old_full, 
         handled = False
         # 11.12: «Вибух» / «Почули» одразу після поста про ціль — знімаємо її до ШІ (ШІ вважав такі пости «не про ціль»)
         if BOOM_END and BOOM_RX.match(clean_post(cleaned)) and boom_end(clean_post(cleaned), ch, reply_ctx):
-            radar_log(ts, text, ch, msg_key, reply_ctx, _before_ids)
+            radar_log(ts, text, _ch_real, msg_key, reply_ctx, _before_ids)
             await push()
             return
         multi_hint(cleaned)
@@ -7906,7 +8348,7 @@ async def _process_body(s, ts, text, ch, msg_key, reply_ctx, is_edit, old_full, 
         rec = ch_recent.setdefault(ch, [])
         rec.append((ts, cleaned))
         del rec[:-4]
-        radar_log(ts, text, ch, msg_key, reply_ctx, _before_ids)
+        radar_log(ts, text, _ch_real, msg_key, reply_ctx, _before_ids)
         await push()
 
 # 11.12 (тестер: «борти показує максимально некоректно — хай він їх тоді взагалі не показує»): значки літаків на мапу
@@ -9182,7 +9624,7 @@ async def poll(s, ch):
         "Cache-Control": "no-cache, no-store, must-revalidate",
         "Pragma": "no-cache"
     }
-    while True:
+    while src_cfg.get(ch, "off") != "off":           # вимкнули в адмінці — читач зупиняється сам
         try:
             new = []
             if not first and ch in last_ch_id:
@@ -9418,9 +9860,8 @@ async def sim_endpoint(req):
         if data.get("add_channel"):
             ch_new = re.sub(r"^.*t\.me/(?:s/)?|@", "", str(data["add_channel"]).strip()).strip("/")
             if re.match(r"^[a-zA-Z0-9_]{4,40}$", ch_new) and ch_new not in CHANNELS:
-                CHANNELS.append(ch_new)
-                asyncio.create_task(poll(req.app["session"], ch_new))
-                asyncio.create_task(rt_join(ch_new))      # одразу в real-time, а не лише через t.me/s
+                src_set(ch_new, "extra")                  # пріоритет змінюється в /admin → «Канали»
+                await admin_save()
                 await push()
             return web.json_response({"ok": True, "channels": CHANNELS, "state": snap(time.time())})
 
@@ -9459,9 +9900,12 @@ async def events(req):
     if not access.is_admin(req) and (len(clients) >= MAX_CLIENTS or _ip_clients.get(ip, 0) >= MAX_CLIENTS_IP):
         return web.Response(status=503, text="busy", headers={"Retry-After": "15", "Cache-Control": "no-store"})
     _ip_clients[ip] = _ip_clients.get(ip, 0) + 1
+    vid = visitor_id(req)
+    visit_open(vid)
     try:
         return await _events(req)
     finally:
+        visit_close(vid)
         _ip_clients[ip] -= 1
         if _ip_clients[ip] <= 0:
             _ip_clients.pop(ip, None)
@@ -10451,6 +10895,9 @@ async def main():
         web.get("/admin/api/radarlog", radarlog_endpoint),
         web.get("/api/news", news_list_endpoint),
         web.post("/admin/api/news", news_add_endpoint),
+        web.get("/admin/api/channels", admin_channels),
+        web.post("/admin/api/channels", admin_channels_set),
+        web.get("/admin/api/stats", admin_stats),
         web.get("/manifest.json", f("manifest.json")),
         web.get("/sw.js", lambda r: serve_no_cache_file(os.path.join(D, "sw.js"), "application/javascript")),
         web.get("/icon-192.png", f("icon-192.png")),
@@ -10486,8 +10933,9 @@ async def main():
     init_vapid()
     load_subs()
     asyncio.create_task(subs_store_loop())
-    for ch in CHANNELS + [c for c in ASSIST_CHANNELS if c not in CHANNELS]:
-        asyncio.create_task(poll(s, ch))
+    _POLL_HTTP[0] = s
+    ensure_polls()
+    asyncio.create_task(admin_store_loop())
     asyncio.create_task(tick(s))
     asyncio.create_task(keepalive(s))
     asyncio.create_task(tg_realtime())
@@ -10512,6 +10960,11 @@ async def main():
         import signal as _signal
         def _bye():
             async def _x():
+                try:
+                    if RT_CLIENT[0] and admin_store["dirty"]:
+                        await asyncio.wait_for(admin_save(), 6)      # статистика за останні хвилини
+                except Exception:
+                    pass
                 try:
                     if RT_CLIENT[0]:
                         await asyncio.wait_for(RT_CLIENT[0].disconnect(), 5)

@@ -54,6 +54,24 @@
   #zoom{position:fixed;inset:0;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;padding:16px;z-index:9}
   #zoom img{max-width:100%;max-height:100%;border-radius:8px}
   [hidden]{display:none!important}
+  h2{font-size:15px;font-weight:600;margin:0 0 2px}
+  .ch{display:grid;grid-template-columns:minmax(0,1fr) 190px 36px;gap:10px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line)}
+  .ch:last-child{border-bottom:0}
+  .ch.off .name{color:var(--muted)}
+  .ch select{width:100%}
+  .ch a{color:inherit;text-decoration:none}.ch a:hover{text-decoration:underline}
+  .ch .x{padding:8px 0;color:var(--muted);background:none;border-color:transparent}
+  .st{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px;background:#61656b}
+  .st.ok{background:#58c27d}.st.bad{background:#e0685f}
+  .roles{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:10px 0 0;font-size:12.5px;color:var(--muted)}.roles b{color:var(--text);font-weight:600}
+  .big{display:flex;gap:10px 34px;flex-wrap:wrap;margin-top:6px}.big b{display:block;font-size:30px;line-height:1.15;font-weight:600}.big .lead b{font-size:46px}
+  .big>div{align-self:end}
+  .chart{position:relative;margin-top:12px}.chart svg{display:block;width:100%;height:150px;overflow:visible}
+  .chart path.bar{fill:#3987e5}.chart g:hover path.bar,.chart g:focus path.bar{fill:#86b6ef}.chart g{outline:none}
+  .chart text{fill:var(--muted);font:11px Inter,"Segoe UI",system-ui,sans-serif}.chart line{stroke:rgba(255,255,255,.09)}
+  .tip{position:absolute;top:-6px;transform:translate(-50%,-100%);background:#272b30;border-radius:7px;padding:5px 9px;font-size:12.5px;white-space:nowrap;pointer-events:none}
+  table{border-collapse:collapse;margin-top:6px;font-size:12.5px}td,th{padding:3px 18px 3px 0;text-align:left;color:var(--muted)}td+td{font-variant-numeric:tabular-nums;color:var(--text)}
+  @media(max-width:560px){.ch{grid-template-columns:minmax(0,1fr) 36px}.ch>div{grid-column:1/-1}.ch select{grid-column:1}}
 </style>
 </head>
 <body>
@@ -72,20 +90,49 @@
 
   <div id="panel" hidden>
     <div class="box stats">
-      <div class="stat"><b id="s-online">0</b><span class="muted">онлайн зараз</span></div>
+      <div class="stat"><b id="s-online">0</b><span class="muted">тестерів онлайн</span></div>
       <div class="stat"><b id="s-testers">0</b><span class="muted">тестерів з доступом</span></div>
       <div class="stat"><b id="s-req">0</b><span class="muted">заявок чекає</span></div>
       <div class="stat"><b id="s-sup">0</b><span class="muted">відкритих звернень</span></div>
     </div>
 
     <nav class="tabs">
-      <button class="tab on" data-tab="req">Заявки<span class="badge" id="b-req"></span></button>
+      <button class="tab on" data-tab="stats">Статистика</button>
+      <button class="tab" data-tab="channels">Канали</button>
+      <button class="tab" data-tab="req">Заявки<span class="badge" id="b-req"></span></button>
       <button class="tab" data-tab="testers">Тестери</button>
       <button class="tab" data-tab="sup">Підтримка<span class="badge" id="b-sup"></span></button>
     </nav>
 
+    <!-- СТАТИСТИКА -->
+    <section id="t-stats">
+      <div class="box">
+        <div class="big" id="st-now"></div>
+        <p class="muted" id="st-note" style="margin:12px 0 0"></p>
+      </div>
+      <div class="box"><h2>Онлайн за добу</h2><span class="muted">Найбільше людей одночасно в кожну годину</span><div class="chart" id="c-hours"></div></div>
+      <div class="box"><h2>Люди за днями</h2><span class="muted">Скільки різних людей відкрили радар за день</span><div class="chart" id="c-days"></div>
+        <details><summary>Показати таблицею</summary><div id="st-table"></div></details></div>
+    </section>
+
+    <!-- КАНАЛИ -->
+    <section id="t-channels" hidden>
+      <div class="box">
+        <h2>Канали, які читає радар</h2>
+        <span class="muted">Зміна діє одразу, перезапуск не потрібен.</span>
+        <div id="ch-rows"></div>
+        <div class="roles"><b>Головний</b><span>його точка важливіша, коли канали розходяться</span><b>Основний</b><span>ставить і веде цілі нарівні, але поступається головному</span><b>Додатковий</b><span>веде цілі, але слабший за основні</span><b>Лише уточнює</b><span>сам нові цілі не створює</span><b>Вимкнено</b><span>радар його не читає</span></div>
+      </div>
+      <form class="box row" id="ch-form">
+        <input id="ch-name" placeholder="@канал або t.me/канал" maxlength="80" style="flex:1;min-width:180px" required>
+        <select id="ch-role" aria-label="Роль нового каналу"></select>
+        <button class="primary" type="submit">Додати канал</button>
+      </form>
+      <p class="muted" id="ch-store"></p>
+    </section>
+
     <!-- ЗАЯВКИ -->
-    <section id="t-req">
+    <section id="t-req" hidden>
       <div class="box">
         <div class="row" style="justify-content:space-between">
           <span class="muted">Людина натискає «Запросити доступ» на сторінці входу. Схвалите — вона увійде на своєму пристрої сама.</span>
@@ -158,14 +205,15 @@ function ago(ts) {
 function say(t) { $('msg').textContent = t || ''; }
 async function copy(text, b) { try { await navigator.clipboard.writeText(text); b.textContent = 'Скопійовано'; } catch (_) { prompt('Скопіюйте:', text); } }
 
-let tab = 'req', codes = [], reqs = [], sups = [];
+const TABS = ['stats', 'channels', 'req', 'testers', 'sup'];
+let tab = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'stats', codes = [], reqs = [], sups = [];
 
-document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
-  tab = t.dataset.tab;
-  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
-  for (const s of ['req', 'testers', 'sup']) $('t-' + s).hidden = s !== tab;
-  refresh();
-});
+function showTab() {
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x.dataset.tab === tab));
+  for (const s of TABS) $('t-' + s).hidden = s !== tab;
+}
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => { tab = t.dataset.tab; history.replaceState(null, '', '#' + tab); say(''); showTab(); refresh(); });
+showTab();
 
 async function refresh() {
   const d = await api('/admin/api/codes');
@@ -183,9 +231,93 @@ async function refresh() {
   sups = s.items || [];
   $('s-sup').textContent = s.open || 0;
   $('b-sup').textContent = s.open || '';
+  if (tab === 'stats') renderStats(await api('/admin/api/stats'));
+  if (tab === 'channels') renderChannels(await api('/admin/api/channels'));
   if (tab === 'req') { reqs = (await api('/admin/api/requests')).requests || []; renderReqs(); }
   if (tab === 'testers') renderTesters();
   if (tab === 'sup') renderSup();
+}
+
+/* ── канали ── */
+const ROLES = [['main', 'Головний'], ['base', 'Основний'], ['extra', 'Додатковий'], ['help', 'Лише уточнює'], ['off', 'Вимкнено']];
+for (const [v, t] of ROLES) if (v !== 'off') $('ch-role').add(new Option(t, v, v === 'extra', v === 'extra'));
+const span = s => s < 90 ? Math.round(s) + ' с' : s < 5400 ? Math.round(s / 60) + ' хв' : s < 172800 ? Math.round(s / 3600) + ' год' : Math.round(s / 86400) + ' дн';
+async function setChannel(name, role) {
+  const x = await api('/admin/api/channels', { name, role });
+  say(x.ok ? (x.saved === false ? 'Змінено, але ще не збережено: після перезапуску сервера може повернутися старе.' : '') : (x.error || 'Не вдалося зберегти'));
+  if (x.ok) renderChannels(x); else refresh();
+  return x.ok;
+}
+function renderChannels(d) {
+  if (!d.channels) return;
+  const box = $('ch-rows'); box.textContent = '';
+  const rank = r => ROLES.findIndex(x => x[0] === r);
+  for (const c of [...d.channels].sort((a, b) => rank(a.role) - rank(b.role))) {
+    const row = el('div', '', 'ch' + (c.role === 'off' ? ' off' : '')), left = el('div');
+    const off = c.role === 'off', nm = el('div', '', 'name');
+    nm.appendChild(el('i', '', 'st ' + (off ? '' : c.ok ? 'ok' : 'bad')));
+    const a = el('a', '@' + c.name); a.href = 'https://t.me/' + encodeURIComponent(c.name); a.target = '_blank'; a.rel = 'noopener'; nm.appendChild(a);
+    left.appendChild(nm);
+    const inf = [off ? 'не читається' : c.ok ? (c.realtime ? 'читається миттєво' : 'читається через сайт Telegram') : 'немає зв’язку' + (c.err ? ': ' + c.err : '')];
+    
+    if (!off && c.lag != null) inf.push('затримка ' + span(c.lag));
+    if (c.tracks) inf.push('веде цілей: ' + c.tracks);
+    left.appendChild(el('div', inf.join(' · '), 'muted'));
+    if (c.last && !off) left.appendChild(el('div', '«' + c.last.slice(0, 90) + '»', 'muted'));
+    if (c.relay) left.appendChild(el('div', 'Звідси радар копіює пости у ваш канал. «Вимкнено» зупинить і копіювання.', 'muted'));
+    const sel = el('select'); sel.setAttribute('aria-label', 'Роль каналу ' + c.name);
+    for (const [v, t] of ROLES) sel.add(new Option(t, v, v === c.role, v === c.role));
+    sel.onchange = async () => {
+      if (sel.value === 'off' && !confirm('Вимкнути @' + c.name + '? Радар перестане його читати.' + (c.relay ? ' Копіювання постів у ваш канал теж зупиниться.' : ''))) { sel.value = c.role; return; }
+      sel.disabled = true; sel.blur(); await setChannel(c.name, sel.value);
+    };
+    row.append(left, sel);
+    if (!c.default) { const x = btn('✕', 'x', () => { if (confirm('Прибрати @' + c.name + ' зі списку?')) setChannel(c.name, 'delete'); }); x.title = 'Прибрати зі списку'; row.appendChild(x); }
+    box.appendChild(row);
+  }
+  $('ch-store').textContent = d.store && d.store.err ? 'Налаштування поки не збереглися надовго: ' + d.store.err : '';
+}
+$('ch-form').onsubmit = async e => {
+  e.preventDefault();
+  if (await setChannel($('ch-name').value.trim(), $('ch-role').value)) $('ch-name').value = '';
+};
+
+/* ── статистика ── */
+const num = n => Number(n || 0).toLocaleString('uk-UA');
+function bars(id, rows, unit) {                     // rows: [підпис, значення, повна назва]
+  const box = $(id); box.textContent = '';
+  const W = Math.max(280, box.clientWidth || 700), H = 150, top = 8, base = H - 20, L = 30, n = rows.length;
+  const max = Math.max(4, ...rows.map(r => r[1])), step = Math.ceil(max / 4 / Math.pow(10, Math.floor(Math.log10(max / 4)))) * Math.pow(10, Math.floor(Math.log10(max / 4))), hi = Math.max(1, Math.round(step)) * 4;
+  const ns = 'http://www.w3.org/2000/svg', mk = (t, a, txt) => { const e = document.createElementNS(ns, t); for (const k in a) e.setAttribute(k, a[k]); if (txt != null) e.textContent = txt; return e; };
+  const svg = mk('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': box.parentNode.querySelector('h2').textContent });
+  for (const v of [0, hi / 2, hi]) { const y = base - (base - top) * v / hi; svg.append(mk('line', { x1: L, x2: W, y1: y, y2: y }), mk('text', { x: L - 6, y: y + 4, 'text-anchor': 'end' }, num(v))); }
+  const cw = (W - L) / n, bw = Math.min(24, Math.max(2, cw - 2)), every = Math.ceil(n * 42 / (W - L));
+  const tip = el('div', '', 'tip'); tip.hidden = true;
+  rows.forEach((r, i) => {
+    const x = L + cw * i, h = (base - top) * r[1] / hi, g = mk('g', { tabindex: 0, 'aria-label': `${r[2]}: ${r[1]} ${unit}` }), rr = Math.min(4, bw / 2, h), bx = x + (cw - bw) / 2;
+    g.append(mk('rect', { x, y: top, width: cw, height: base - top, fill: 'transparent' }));
+    if (h > 0) g.append(mk('path', { d: `M${bx} ${base}V${base - h + rr}q0 ${-rr} ${rr} ${-rr}H${bx + bw - rr}q${rr} 0 ${rr} ${rr}V${base}Z`, class: 'bar' }));
+    if ((n - 1 - i) % every === 0) svg.append(mk('text', { x: x + cw / 2, y: H - 4, 'text-anchor': 'middle' }, r[0]));
+    const on = () => { tip.textContent = `${r[2]}: ${num(r[1])} ${unit}`; tip.hidden = false; tip.style.left = Math.min(90, Math.max(10, (x + cw / 2) / W * 100)) + '%'; }, off = () => { tip.hidden = true; };
+    g.onpointerenter = g.onfocus = on; g.onpointerleave = g.onblur = off;
+    svg.append(g);
+  });
+  box.append(svg, tip);
+}
+function renderStats(d) {
+  if (d.online == null) return;
+  const now = $('st-now'); now.textContent = '';
+  const t = d.today || {}, y = d.yesterday || {};
+  for (const [v, l, lead] of [[d.online, 'на радарі зараз', 1], [d.people, 'людей заходило всього'], [d.visits, 'відкриттів радара всього'], [t.people, 'людей сьогодні'], [d.new_today, 'з них уперше'], [y.people, 'людей учора'], [d.week_people, 'людей за 7 днів'], [d.peak, 'рекорд онлайну' + (d.peak_ts ? ' (' + fmt(d.peak_ts) + ')' : '')]]) {
+    const b = el('div', '', lead ? 'lead' : ''); b.append(el('b', num(v)), el('span', l, 'muted')); now.appendChild(b);
+  }
+  $('st-note').textContent = (d.since ? 'Рахуємо з ' + fmt(d.since) + '. ' : '') + 'Одна людина — це один браузер: телефон і комп’ютер рахуються окремо. Імена й адреси не зберігаються.' + (d.tabs > d.online ? ' Відкритих вкладок зараз: ' + num(d.tabs) + '.' : '');
+  bars('c-hours', (d.hours || []).map(h => [h.h + ':00', h.n, h.h + ':00–' + h.h + ':59']), 'онлайн');
+  const days = (d.days || []).map(x => [String(x.day).slice(8, 10) + '.' + String(x.day).slice(5, 7), x.people || 0, x.visits || 0, x.peak || 0]);
+  bars('c-days', days.map(x => [x[0], x[1], x[0]]), 'людей');
+  const tb = el('table'), hr = el('tr'); for (const h of ['День', 'Людей', 'Відкриттів', 'Пік онлайну']) hr.appendChild(el('th', h)); tb.appendChild(hr);
+  for (const x of [...days].reverse()) { const r = el('tr'); for (const c of x) r.appendChild(el('td', String(c))); tb.appendChild(r); }
+  $('st-table').replaceChildren(tb);
 }
 
 /* ── заявки ── */
@@ -340,7 +472,7 @@ $('login').addEventListener('submit', async e => {
 });
 $('out').onclick = async () => { await api('/api/logout', {}); refresh(); };
 refresh();
-setInterval(() => { if (!document.hidden && !document.activeElement.matches('textarea,input')) refresh(); }, 30000);
+setInterval(() => { if (!document.hidden && !document.activeElement.matches('textarea,input,select')) refresh(); }, 30000);
 </script>
 </body>
 </html>
