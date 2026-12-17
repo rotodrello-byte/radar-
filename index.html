@@ -1507,6 +1507,24 @@ input[type=checkbox], input[type=range] { accent-color: var(--accent) !important
 img.spr-img { display: block; pointer-events: none; user-select: none; -webkit-user-drag: none; image-rendering: auto;
   filter: drop-shadow(0 0 1.1px var(--tc, #fff)) drop-shadow(0 0 1.1px var(--tc, #fff)) drop-shadow(0 0 1px rgba(0,0,0,.85)); }
 .t-marker-root.selected img.spr-img { filter: drop-shadow(0 0 1px var(--tc, #fff)) drop-shadow(0 0 1px var(--tc, #fff)) drop-shadow(0 0 7px var(--tc, #fff)); }
+/* 17.12: борти злітають з аеродромів */
+.air-ico { transition: none; } .air-body { transform-origin: 50% 50%; display: flex; }
+.air-lbl small { display: block; font-weight: 500; font-size: 10px; line-height: 1.25; color: #9fb3c8; text-align: center; }
+.air-base { width: 26px; height: 26px; border-radius: 50%; background: rgba(20,24,29,.88); border: 1px solid #5d7083; display: flex; align-items: center; justify-content: center; }
+.air-base i { width: 4px; height: 16px; border-radius: 1px; background: repeating-linear-gradient(#dfe8f0 0 3px, #5d7083 3px 5px); transform: rotate(45deg); }
+.air-base.up { animation: airBase 1.6s ease-out infinite; }
+@keyframes airBase { from { box-shadow: 0 0 0 0 rgba(159,179,200,.55); } to { box-shadow: 0 0 0 16px rgba(159,179,200,0); } }
+@media (prefers-reduced-motion: reduce) { .air-base.up { animation: none; } }
+.air-base-lbl { position: absolute; bottom: 28px; left: 50%; transform: translateX(-50%); white-space: nowrap; font: 600 10.5px/1.3 var(--f-ui); color: #cfdbe7; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+.air-pop .leaflet-popup-content-wrapper, .air-pop .leaflet-popup-tip { background: #14181d; color: #dbe5ee; border: 1px solid #3d4a58; box-shadow: 0 6px 18px rgba(0,0,0,.45); }
+.air-pop .leaflet-popup-content { font: 500 13px/1.5 var(--f-ui); } .air-pop i { color: #9fb3c8; }
+#air-strip { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; pointer-events: none; }
+#air-strip:empty { display: none; }
+@media (min-width: 769px) { #air-strip { position: fixed; left: 372px; top: 12px; max-width: calc(100vw - 480px); } }
+#air-strip button { pointer-events: auto; display: flex; align-items: center; gap: 8px; max-width: min(420px, calc(100vw - 92px)); min-height: 40px; padding: 5px 12px 5px 7px; border-radius: 12px; border: 1px solid #3d4a58;
+  background: rgba(20,24,29,.94); color: #e4ecf3; font: 500 13px/1.3 var(--f-ui); text-align: left; cursor: pointer; }
+#air-strip button:hover { border-color: #9fb3c8; } #air-strip button:focus-visible { outline: 2px solid #9fb3c8; outline-offset: 2px; }
+#air-strip svg { flex: none; overflow: visible; } #air-strip b { font-weight: 700; }
 .air-ico img.spr-img { filter: drop-shadow(0 0 .8px #b8cbe0) drop-shadow(0 0 1px rgba(0,0,0,.8)); }
 
 /* ── 3D-політ: ті самі графітові панелі ── */
@@ -2194,6 +2212,7 @@ html body.z9 .brand-txt { flex: 1 1 auto; min-width: 0; }
 html body.z9 .brand-name { font: 650 15px/19px var(--f9) !important; color: var(--ink) !important; white-space: nowrap; }
 html body.z9 .brand-sub, html body.z9 .brand-sub * { font: 400 12.5px/16px var(--f9) !important; color: var(--ink3) !important; }
 html body.z9 .brand-live { display: none !important; }
+html body.z9 .brand-txt, html body.z9 .brand-name { overflow: hidden; text-overflow: ellipsis; } html body.z9 #m8-live { flex: none; white-space: nowrap; padding: 0 !important; gap: 5px; } html body.z9 .status-pill.brand-card { gap: 8px !important; }
 html body.z9 .m8-live { background: none !important; padding: 0 4px !important; font: 500 12.5px var(--f9) !important; color: var(--ink2) !important; }
 html body.z9 .m8-live i { width: 8px; height: 8px; box-shadow: none !important; animation: none !important; background: var(--ink3); }
 html body.z9 .m8-live.ok i { background: var(--grn); } html body.z9 .m8-live.lag i { background: var(--amb); } html body.z9 .m8-live.bad i { background: var(--red); }
@@ -2388,7 +2407,7 @@ catch (_) { document.documentElement.classList.add('need-consent'); }
         <div id="radar-scope" class="radar-scope"><div class="radar-scope-sweep"></div></div>
         <span id="active-cnt-txt">Цілей немає</span>
       </div>
-      <div id="m8-live" class="m8-live" title="Зв'язок із сервером: дані на карті живі, якщо тут зелене «Онлайн»"><i></i><span>З'єднання…</span></div>
+      <div id="m8-live" class="m8-live" title="Зв'язок із сервером: дані на карті живі, якщо тут зелене «Онлайн»"><i></i><span>Оновлюю</span></div>
       <button type="button" id="dock-toggle-pill" title="Сховати / показати список" aria-label="Сховати або показати список"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg><span id="dock-toggle-txt" hidden></span></button>
     </div>
     <div class="hud-btns" hidden>
@@ -2398,6 +2417,7 @@ catch (_) { document.documentElement.classList.add('need-consent'); }
   <div id="src-warn" role="alert" hidden></div>
     <div id="banner"></div>
   <div id="alert-strip"></div>
+  <div id="air-strip" aria-label="Літаки за межами екрана"></div>
 </div>
 
 <!-- ПЛАВАЮЧА ПЛАШКА ОБРАНОЇ ЦІЛІ (КЛІК НА БПЛА НЕ КИДАЄ ОДРАЗУ В ПОЛІТ, А ПОКАЗУЄ КНОПКУ!) -->
@@ -3540,6 +3560,26 @@ const RED = {
   ballistic: { s: ['M50 2 L55 22 L55.6 78 L44.4 78 L45 22Z', 'M44.4 60 L31.5 81 L44.4 77.5Z M55.6 60 L68.5 81 L55.6 77.5Z'],
     x: '<ellipse cx="50" cy="84" rx="3" ry="6" fill="#ff7a2a" opacity=".5"/>', l: 'M45 36 H55 M44.6 52 H55.4' }
 };
+// 17.12 (власник: «Су-34 як іграшка, зроби в стилі реактивів»): борти — ті самі матові темно-алі силуети з білим контуром.
+// Половина контуру згори (відступ від осі, y), друга половина — дзеркально; пропорції довжини й розмаху справжні.
+const _mir = pts => 'M' + pts.map(([x, y]) => `${50 + x} ${y}`).concat(pts.slice().reverse().filter(q => q[0]).map(([x, y]) => `${50 - x} ${y}`)).join(' L') + 'Z';
+const _two = d => d + ' ' + d.replace(/(-?[\d.]+) (-?[\d.]+)/g, (_, x, y) => `${100 - x} ${y}`);
+const _cab = (y, rx, ry) => `<ellipse cx="50" cy="${y}" rx="${rx}" ry="${ry}" fill="#000" opacity=".5"/>`;
+const _noz = (x, y) => [50 - x, 50 + x].map(v => `<ellipse cx="${v}" cy="${y}" rx="2.4" ry="3.6" fill="#ff7a2a" opacity=".55"/>`).join('');
+Object.assign(RED, {
+  su34: { s: [_mir([[0, 4], [2.6, 5], [4.6, 9], [5.6, 15], [6, 24], [7.4, 32], [10.5, 40], [29.5, 59], [29.5, 65.5], [12.5, 65], [12.5, 72], [22.5, 83], [22.5, 87.5], [11, 85.5], [10, 90], [4, 90], [3, 85], [2, 96], [0, 97]]), _two('M55 25 L66 33.5 L66 37 L56.5 35Z')],
+    x: _cab(16, 3.4, 5) + _noz(7, 92.5), l: _two('M60.5 69 L61.5 84') + ' M54 46 L54 84 M46 46 L46 84 M62 46 L62 64 M38 46 L38 64' },
+  su35: { s: [_mir([[0, 2], [1.4, 6], [3.2, 13], [4.4, 21], [5.4, 28], [9.8, 39], [29.5, 58], [29.5, 64.5], [12, 64.5], [12, 71], [22, 82], [22, 86.5], [11, 85], [10, 90], [4, 90], [3, 85], [1.4, 92], [0, 93]])],
+    x: _cab(20, 2.3, 5.5) + _noz(7, 92.5), l: _two('M60.5 68 L61.5 83') + ' M54 44 L54 84 M46 44 L46 84' },
+  su25: { s: [_mir([[0, 7], [2.6, 10], [4.2, 18], [4.6, 34], [8.8, 35], [9.4, 41], [41, 50], [41, 56], [9.4, 58], [8.6, 68], [4, 72], [3.4, 79], [15, 83.5], [15, 88], [2.6, 88], [0, 93]])],
+    x: _cab(20, 2.3, 4.5) + _noz(6.2, 71), l: _two('M55 38 L55 68') + ' M50 74 L50 90' },
+  mig31: { s: [_mir([[0, 2], [1.6, 7], [3.8, 17], [4.6, 28], [9.8, 29], [10.6, 45], [27.5, 64], [27.5, 70.5], [11.4, 69], [11.4, 74], [20.5, 85], [20.5, 90], [10.6, 88], [10, 92], [1, 92], [0, 90]])],
+    x: _cab(23, 2, 6.5) + _noz(5.4, 94), l: _two('M60.5 70 L62 87') + ' M54.8 32 L54.8 88 M45.2 32 L45.2 88' },
+  tu95: { s: [_mir([[0, 3], [2.6, 5.5], [3.2, 12], [3.2, 78], [1.8, 93], [0, 96]]), _mir([[0, 29], [3, 30], [18, 41], [46, 63], [46, 67], [18, 52], [3, 46], [0, 46]]), _mir([[0, 81], [16, 89], [16, 92.5], [0, 90]]), _two('M62 31 L65.6 31 L65.6 48 L63.8 53 L62 48Z M76 40.5 L79.6 40.5 L79.6 57 L77.8 62 L76 57Z')],
+    x: [[36.2, 30.5], [63.8, 30.5], [22.2, 40], [77.8, 40]].map(([x, y]) => `<path d="M${x - 6} ${y} h12" stroke="#000" stroke-width="1.4" opacity=".55"/>`).join(''), l: 'M50 78 L50 94' },
+  tu22: { s: [_mir([[0, 2], [2, 8], [3.8, 18], [4.4, 30], [8.4, 32], [9.4, 42], [14, 48], [33, 66], [33, 70], [14, 62], [9.2, 66], [8.8, 76], [19, 86], [19, 90], [8, 87], [7, 92], [1, 92], [0, 95]])],
+    x: _cab(18, 2, 5) + _noz(4.4, 94), l: 'M50 66 L50 90 M55 36 L55 86 M45 36 L45 86' }
+});
 let _redN = 0;
 function redSvg(k) {
   const m = RED[k], u = k + '_' + (++_redN).toString(36), g = 'rg_' + u, cl = 'rc_' + u;   // id унікальні (див. v9Svg)
@@ -4701,54 +4741,112 @@ function srvPosOf(t) {
 const airLayerGroup = L.layerGroup().addTo(map);
 const airMarks = {};
 const airEsc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const airKind = n => /^Су-25/.test(n) ? 'su25' : /^Су-3[05]|^Су-27|^Су-57|^МіГ-29/.test(n) ? 'su35' : /^МіГ-31/.test(n) ? 'mig31' : /^Ту-95/.test(n) ? 'tu95' : /^Ту-/.test(n) ? 'tu22' : 'su34';
+const airSpr = (n, sz) => `<svg class="target-rot-svg" viewBox="0 0 100 100" width="${sz}" height="${sz}" aria-hidden="true">${redSvg(airKind(n))}</svg>`;
+const airMin = s => s < 90 ? 'близько хвилини' : `≈\u00a0${Math.round(s / 60)}\u00a0хв`;
+let airList = [];
 function renderAir(list) {
+  airList = list;
   const seen = new Set();
   list.forEach(p => {
     const key = String(p.id);
     seen.add(key);
     let m = airMarks[key];
-    if (!m) m = airMarks[key] = { mark: null, line: null, sig: '' };
-    const hdg = p.hdg == null ? 0 : p.hdg;
+    if (!m) m = airMarks[key] = { mark: null, line: null, base: null, sig: '' };
     const label = p.name + (p.cnt ? ' ×' + p.cnt : '');
-    const sig = `${label}|${Math.round(hdg / 5)}`;
+    const sub = p.leaving ? 'відходить' : p.tk != null ? 'злітає' : (p.orb ? 'чергує' : '');
+    const sig = label + '|' + sub;
     const info = `<b>${airEsc(label)}</b> · борт<br>` +
-      (p.to ? `курс: ${airEsc(p.to)}<br>` : (p.at ? `район: ${airEsc(p.at)}<br>` : '')) +
-      `оновлено ${Math.max(0, Math.round(p.age / 60))} хв тому · позиція орієнтовна<br><i>${airEsc(p.text)}</i>`;
+      (p.base ? `злетів з аеродрому ${airEsc(p.base[0])}${p.base[3] ? ' (ймовірно)' : ''}<br>` : '') +
+      (p.leaving ? 'відходить<br>' : p.to ? `курс: ${airEsc(p.to)}${p.guess ? ' (ймовірно)' : ''}${p.left ? ', ' + airMin(p.left) : ''}<br>` : (p.at ? `район: ${airEsc(p.at)}<br>` : '')) +
+      `швидкість ${Math.round((p.v || 850) / 10) * 10} км/год<br>` +
+      `оновлено ${Math.max(0, Math.round(p.age / 60))} хв тому · позиція розрахункова<br><i>${airEsc(p.text)}</i>`;
     const icon = () => L.divIcon({
       className: 'air-root', iconSize: [40, 40], iconAnchor: [20, 20],
-      html: `<div class="air-ico" style="transform:rotate(${hdg}deg)">${SPR.plane ? `<img class="spr-img" src="${SPR.plane}" width="44" height="44" alt="" draggable="false">` : `<svg viewBox="-4 -4 56 56" width="40" height="40" style="overflow:visible">${f2Svg('plane')}</svg>`}</div><div class="air-lbl">${airEsc(label)}</div>`
+      html: `<div class="air-ico"><div class="air-body">${airSpr(p.name, 40)}</div></div><div class="air-lbl">${airEsc(label)}${sub ? `<small>${sub}</small>` : ''}</div>`
     });
-    // борт летить плавно: від серверної точки до мети зі своєю швидкістю (раніше значок стояв і стрибав раз на оновлення)
-    m.srv = { lat: p.lat, lon: p.lon, goal: p.goal, v: p.v || 850, t0: performance.now() };
+    // борт летить плавно: від серверної точки маршрутом зі своєю швидкістю (раніше значок стояв і стрибав раз на оновлення)
+    m.srv = { lat: p.lat, lon: p.lon, path: p.goal ? [p.goal].concat(p.route || []) : [], v: p.v || 850, vc: p.vc || p.v || 850, tk: p.tk, orb: p.orb, hdg: p.hdg, t0: performance.now() };
     if (!m.mark) {
       m.disp = [p.lat, p.lon];
+      m.h = p.hdg == null ? 0 : p.hdg;
       m.mark = L.marker(m.disp, { icon: icon(), keyboard: false, zIndexOffset: -200 }).addTo(airLayerGroup);
-      m.mark.bindPopup(info);
+      m.mark.bindPopup(info, { className: 'air-pop' });
       m.sig = sig;
     } else {
       m.mark.setPopupContent(info);
       if (m.sig !== sig) { m.mark.setIcon(icon()); m.sig = sig; }
     }
-    if (p.goal) {
-      const pts = [m.disp, p.goal];
-      if (!m.line) m.line = L.polyline(pts, { color: '#9fb3c8', weight: 1.2, opacity: .6, dashArray: '5 7', interactive: false }).addTo(airLayerGroup);
+    airPose(m);
+    if (m.srv.path.length && !p.leaving) {
+      const pts = [m.disp].concat(m.srv.path);
+      if (!m.line) m.line = L.polyline(pts, { color: '#9fb3c8', weight: 1.4, opacity: .65, dashArray: '5 7', interactive: false }).addTo(airLayerGroup);
       else m.line.setLatLngs(pts);
     } else if (m.line) { airLayerGroup.removeLayer(m.line); m.line = null; }
+    // аеродром, з якого він піднявся: видно, доки борт летить від нього
+    const bs = p.base ? (p.tk != null ? 'up' : 'on') : '';
+    if (m.bs !== bs) {
+      if (m.base) { airLayerGroup.removeLayer(m.base); m.base = null; }
+      if (bs) m.base = L.marker([p.base[1], p.base[2]], { interactive: false, keyboard: false, zIndexOffset: -400, icon: L.divIcon({ className: 'air-root', iconSize: [26, 26], iconAnchor: [13, 13],
+        html: `<div class="air-base ${bs}"><i></i></div><div class="air-base-lbl">${airEsc(p.base[0])}</div>` }) }).addTo(airLayerGroup);
+      m.bs = bs;
+    }
   });
   Object.keys(airMarks).forEach(key => {
     if (seen.has(key)) return;
     const m = airMarks[key];
-    if (m.mark) airLayerGroup.removeLayer(m.mark);
-    if (m.line) airLayerGroup.removeLayer(m.line);
+    for (const l of [m.mark, m.line, m.base]) if (l) airLayerGroup.removeLayer(l);
     delete airMarks[key];
   });
+  airStrip();
 }
 
+// Борт уже злетів, але ще за краєм екрана: рядок угорі, дотик показує його на карті
+let airStripSig = null;
+function airStrip() {
+  const box = document.getElementById('air-strip');
+  if (!box) return;
+  const far = airList.filter(p => p.base && !p.leaving && airMarks[p.id] && !map.getBounds().contains(airMarks[p.id].disp)).slice(0, 3);
+  const row = p => [p.id, p.name + (p.cnt ? ' ×' + p.cnt : ''), (p.tk != null ? ' злітає: ' : ' летить: ') + p.base[0] + (p.to ? ' → ' + p.to : ''), p.to && p.left ? airMin(p.left) : ''];
+  const sig = JSON.stringify(far.map(row));
+  if (sig === airStripSig) return;
+  airStripSig = sig;
+  box.textContent = '';
+  far.forEach(p => {
+    const [id, n, txt, t] = row(p), b = document.createElement('button');
+    b.type = 'button';
+    b.title = 'Показати на карті';
+    b.innerHTML = `${airSpr(p.name, 26)}<span><b>${airEsc(n)}</b>${airEsc(txt)}${t ? ', ' + t : ''}</span>`;
+    b.onclick = () => { const m = airMarks[id]; if (m) map.fitBounds(L.latLngBounds([m.disp].concat(m.srv.path, [[p.base[1], p.base[2]]])), { paddingTopLeft: [innerWidth > 768 ? 400 : 50, 130], paddingBottomRight: [innerWidth > 768 ? 120 : 50, innerWidth > 768 ? 60 : Math.round(innerHeight * 0.45)], maxZoom: 10, animate: false }); };
+    box.appendChild(b);
+  });
+}
+map.on('moveend', airStrip);
+
+/* де борт зараз: [широта, довгота, курс, решта маршруту] */
 function airTarget(s) {
-  if (!s.goal) return [s.lat, s.lon];
-  const rem = hav(s.lat, s.lon, s.goal[0], s.goal[1]);
-  const go = Math.min(rem, s.v * ((performance.now() - s.t0) / 1000 + (netLag || 0)) / 3600);
-  return rem < 0.05 ? [s.goal[0], s.goal[1]] : fwd(s.lat, s.lon, brg(s.lat, s.lon, s.goal[0], s.goal[1]), go);
+  const dt = (performance.now() - s.t0) / 1000 + (netLag || 0);
+  if (!s.path.length) {
+    if (!s.orb) return [s.lat, s.lon, s.hdg, []];
+    const a = s.orb[3] + (s.v * dt / 3600) / s.orb[2] * 180 / Math.PI;       // чекає — ходить колом
+    const q = fwd(s.orb[0], s.orb[1], a % 360, s.orb[2]);
+    return [q[0], q[1], (a + 90) % 360, []];
+  }
+  let go = s.v * dt / 3600, la = s.lat, lo = s.lon, h = s.hdg;
+  for (let i = 0; i < s.path.length; i++) {
+    const g = s.path[i], rem = hav(la, lo, g[0], g[1]);
+    if (rem > 0.05) h = brg(la, lo, g[0], g[1]);
+    if (go < rem) { const q = fwd(la, lo, h, go); return [q[0], q[1], h, s.path.slice(i)]; }
+    go -= rem; la = g[0]; lo = g[1];
+  }
+  return [la, lo, h, []];
+}
+function airPose(m) {
+  const el = m.mark && m.mark.getElement();
+  if (!el) return;
+  const s = m.srv, k = s.tk == null ? 1 : Math.min(1, (s.tk + (performance.now() - s.t0) / 1000) / 60);
+  el.querySelector('.air-ico').style.transform = `rotate(${m.h}deg)`;
+  el.querySelector('.air-body').style.transform = `scale(${(0.55 + 0.45 * k).toFixed(3)})`;        // зі смуги «піднімається»: росте до звичайного розміру
 }
 setInterval(() => {
   for (const key in airMarks) {
@@ -4757,9 +4855,11 @@ setInterval(() => {
     const tg = airTarget(m.srv);
     const d = hav(m.disp[0], m.disp[1], tg[0], tg[1]);
     // далеко (новий борт / різкий перескок) — одразу; близько — плавно підтягуємо, без ривків
-    m.disp = d > 25 ? tg : [m.disp[0] + (tg[0] - m.disp[0]) * 0.2, m.disp[1] + (tg[1] - m.disp[1]) * 0.2];
+    m.disp = d > 25 ? [tg[0], tg[1]] : [m.disp[0] + (tg[0] - m.disp[0]) * 0.2, m.disp[1] + (tg[1] - m.disp[1]) * 0.2];
+    if (tg[2] != null) m.h = (m.h + (((tg[2] - m.h) % 360 + 540) % 360 - 180) * 0.12 + 360) % 360;       // розвертається дугою, а не миттю
     m.mark.setLatLng(m.disp);
-    if (m.line && m.srv.goal) m.line.setLatLngs([m.disp, m.srv.goal]);
+    airPose(m);
+    if (m.line && tg[3].length) m.line.setLatLngs([m.disp].concat(tg[3]));
   }
 }, 120);
 
@@ -6738,7 +6838,7 @@ const VISITOR = (() => {
     return v;
   } catch (_) { return ''; }
 })();
-let lastSseMsg = 0, curES = null, sseFails = 0, sseRaw = false, sseGot = 0;
+let lastSseMsg = 0, lastSseData = 0, curES = null, sseFails = 0, sseRaw = false, sseGot = 0;
 function connectSSE() {
   if (curES) { try { curES.close(); } catch (_) {} }
   const es = curES = new EventSource('/events?v=' + VISITOR + (sseRaw ? '&raw=1' : ''));
@@ -6748,7 +6848,7 @@ function connectSSE() {
   es.onmessage = ev => {
     sseConnected = true;
     sseGot++;
-    lastSseMsg = performance.now();
+    lastSseMsg = lastSseData = performance.now();
     try { applyServerState(JSON.parse(ev.data)); } catch (_) {}
   };
   es.addEventListener('alert', ev => {
@@ -7459,13 +7559,15 @@ const M7 = (() => {
   const liveEl = document.getElementById('m8-live');
   function tickLive() {
     if (!liveEl) return;
-    const age = (performance.now() - (typeof lastSseMsg === 'number' ? lastSseMsg : 0)) / 1000;
+    const age = (performance.now() - lastSseData) / 1000;      // від останніх ДАНИХ, а не від спроби з'єднатись
     let cls, txt;
-    if (!navigator.onLine) { cls = 'bad'; txt = 'Немає інтернету'; }
-    else if (lastSrc && !lastSrc.ok && age < 12) { cls = 'bad'; txt = 'Канал мовчить'; }
-    else if (sseConnected && age < 5) { cls = 'ok'; txt = 'Онлайн'; }
-    else if (age < 12) { cls = 'lag'; txt = `Оновлення ${Math.round(age)} с тому`; }
-    else { cls = 'bad'; txt = 'Перепідключаюсь…'; }
+    let tip;                                            // у шапці — одне слово, пояснення в підказці (довгі налазили на назву)
+    if (!navigator.onLine) { cls = 'bad'; txt = 'Офлайн'; tip = 'Немає інтернету на цьому пристрої'; }
+    else if (lastSrc && !lastSrc.ok && age < 12) { cls = 'bad'; txt = 'Без даних'; tip = 'Канали не відповідають: порожня карта не означає чисте небо'; }
+    else if (age < 5) { cls = 'ok'; txt = 'Онлайн'; tip = 'Дані на карті живі'; }
+    else if (age < 12 || !lastSseData) { cls = 'lag'; txt = 'Оновлюю'; tip = 'Відновлюю зв’язок із сервером'; }
+    else { cls = 'bad'; txt = 'Офлайн'; tip = `Немає зв’язку із сервером ${Math.round(age)} с. Натисніть, щоб підключитися зараз`; }
+    if (liveEl.title !== tip) liveEl.title = tip;
     if (liveEl.__c !== cls + txt) {
       liveEl.__c = cls + txt;
       liveEl.className = 'm8-live ' + cls;

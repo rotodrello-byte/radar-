@@ -49,7 +49,7 @@ HTML_PATHS = {"/"}
 ADMIN_PATHS = ("/sim", "/debug", "/admin/api/")
 
 # requests: заявки на доступ зі сторінки входу (власник схвалює/відхиляє в /admin)
-state = {"issued": {}, "used": {}, "revoked": {}, "requests": {}}
+state = {"issued": {}, "used": {}, "revoked": {}, "requests": {}, "cfg": {}}
 seen = {}                                            # sid -> останній запит (лише в пам'яті: «онлайн» / «був»)
 REQ_MAX_PENDING = 300
 info = {"ready": False, "store": None, "err": None}
@@ -115,13 +115,45 @@ def session_of(req):
     return read_token(req.cookies.get(COOKIE, ""))
 
 
+# 15.12: ПЕРЕГЛЯД БЕЗ КОДУ. Вимкнено, доки власник сам не поставить PUBLIC_VIEW=1 у Render → Environment.
+# Гість бачить лише карту; адмінка, керування цілями, журнал і техпідтримка — як і раніше, тільки із сесією.
+# 17.12: перемикач у /admin («Для всіх» / «Тільки за ключем») — діє одразу й переживає перезапуск (зберігається разом із кодами).
+# PUBLIC_VIEW з Render — лише початкове значення, доки власник жодного разу не натиснув перемикач.
+PUBLIC_VIEW = os.getenv("PUBLIC_VIEW", "0").strip() == "1"
+
+
+def is_public():
+    v = state["cfg"].get("public")
+    if v is None:
+        return PUBLIC_VIEW and (info["ready"] or not TG_CONFIGURED)     # стан ще не завантажено — краще зачекати, ніж відкрити закрите
+    return bool(v)
+
+
+GUEST_GET = {"/", "/events", "/state", "/api/me", "/api/oblasts", "/api/front", "/api/news", "/api/push/key", "/logo.jpg", "/logo-96.png"}
+GUEST_POST = {"/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test"}
+
+
+def can_view(req):
+    return is_public() or bool(session_of(req))
+
+
+def is_admin(req):
+    s = session_of(req)
+    return bool(s and s[0] == "admin")
+
+
+def _guest_ok(req):
+    return is_public() and ((req.method in ("GET", "HEAD") and req.path in GUEST_GET)
+                            or (req.method == "POST" and req.path in GUEST_POST))
+
+
 def is_revoked(sid):
     return sid in state["revoked"]
 
 
 # ───────── сховище стану ─────────
 def _merge(data):
-    for key in ("issued", "used", "revoked", "requests"):
+    for key in ("issued", "used", "revoked", "requests", "cfg"):
         state[key].update(data.get(key) or {})
 
 
@@ -210,12 +242,15 @@ async def store_loop(get_client):
 
 # ───────── захист від перебору ─────────
 def _client_ip(req):
-    return (req.headers.get("X-Forwarded-For", "").split(",")[0].strip() or req.remote or "?")
+    # 15.12: перший запис X-Forwarded-For підставляє сам клієнт — ним можна було обійти ліміт спроб.
+    # CF-Connecting-IP ставить проксі перед Render і клієнтське значення перезаписує.
+    return (req.headers.get("CF-Connecting-IP", "").strip()
+            or req.headers.get("X-Forwarded-For", "").split(",")[0].strip() or req.remote or "?")
 
 
-def _limited(req, kind):
+def _limited(req, kind, per_ip=8, total=100):
     now = time.time()
-    for key, limit in ((f"{kind}:{_client_ip(req)}", 8), (f"{kind}:*", 100)):
+    for key, limit in ((f"{kind}:{_client_ip(req)}", per_ip), (f"{kind}:*", total)):
         recent = [t for t in _fails.get(key, []) if now - t < 600]
         _fails[key] = recent
         if len(recent) >= limit:
@@ -226,8 +261,10 @@ def _limited(req, kind):
 def _fail(req, kind):
     for key in (f"{kind}:{_client_ip(req)}", f"{kind}:*"):
         _fails.setdefault(key, []).append(time.time())
-    if len(_fails) > 5000:
-        _fails.clear()
+    if len(_fails) > 5000:                           # лише застарілі: повне очищення скидало б і лічильник перебору
+        now = time.time()
+        for k in [k for k, v in _fails.items() if not v or now - v[-1] >= 600]:
+            _fails.pop(k, None)
 
 
 def _set_cookie(req, resp, token, ttl):
@@ -244,12 +281,27 @@ def _err(msg, status):
 
 
 # ───────── middleware ─────────
+async def _sec_headers(req, resp):
+    h = resp.headers
+    h.setdefault("X-Content-Type-Options", "nosniff")
+    h.setdefault("X-Frame-Options", "DENY")          # сайт не можна вбудувати в чужу сторінку
+    h.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    if ON_RENDER:
+        h.setdefault("Strict-Transport-Security", "max-age=31536000")
+
+
 @web.middleware
 async def guard(req, handler):
     path = req.path
     if path in PUBLIC_PATHS:
         return await handler(req)
     sess = session_of(req)
+    if not sess and _guest_ok(req):
+        if req.method == "POST":                     # гостям — не більше 30 дій із push за 10 хв з адреси
+            if _limited(req, "gpush", 30, 3000):
+                return _err("Забагато запитів. Спробуйте через 10 хвилин.", 429)
+            _fail(req, "gpush")
+        return await handler(req)
     if not sess:
         if path in HTML_PATHS and req.method == "GET":
             return web.Response(status=302, headers={"Location": "/login", "Cache-Control": "no-store"})
@@ -263,7 +315,7 @@ async def guard(req, handler):
 
 # ───────── обробники ─────────
 async def login_page(req):
-    if session_of(req):
+    if session_of(req) or (is_public() and "key" not in req.query):      # відкритий радар — код не потрібен (?key — увійти з ключем)
         return web.Response(status=302, headers={"Location": "/"})
     return _page("login.html")
 
@@ -337,7 +389,8 @@ async def logout(req):
 
 
 async def me(req):
-    return _json({"ok": True, "admin": req["sess"][0] == "admin"})
+    sess = req.get("sess")
+    return _json({"ok": True, "admin": bool(sess and sess[0] == "admin"), "guest": not sess})
 
 
 ONLINE_SEC = 150                                     # браузер радара пінгує /api/me щохвилини
@@ -358,6 +411,26 @@ async def admin_list(req):
     pending = sum(1 for r in state["requests"].values() if r.get("status") == "pending")
     online = sum(1 for r in rows if r["online"])
     return _json({"ok": True, "codes": rows, "store": info, "pending_requests": pending, "online": online})
+
+
+async def admin_access(req):
+    """GET — хто зараз може зайти; POST {"public": true|false} — відкрити для всіх / лише за ключем."""
+    if req.method == "POST":
+        try:
+            want = (await req.json()).get("public")
+        except Exception:
+            return _err("Некоректний запит.", 400)
+        if not isinstance(want, bool):
+            return _err("Некоректний запит.", 400)
+        if not info["ready"]:
+            return _err("Сервер ще запускається, спробуйте за хвилину.", 503)
+        async with _lock:
+            state["cfg"].update(public=want, public_ts=int(time.time()))   # діє одразу, навіть якщо запис нижче не вдасться
+            try:
+                await save()
+            except Exception as e:
+                return _json({"ok": True, "public": is_public(), "ts": state["cfg"].get("public_ts"), "saved": False, "why": str(e)[:120]})
+    return _json({"ok": True, "public": is_public(), "ts": state["cfg"].get("public_ts"), "saved": True})
 
 
 async def admin_label(req):
@@ -548,6 +621,7 @@ async def admin_revoke(req):
 
 def setup(app):
     app.middlewares.append(guard)
+    app.on_response_prepare.append(_sec_headers)
     app.add_routes([
         web.get("/login", login_page),
         web.post("/activate", activate),
@@ -559,6 +633,8 @@ def setup(app):
         web.post("/admin/api/create", admin_create),
         web.post("/admin/api/revoke", admin_revoke),
         web.post("/admin/api/label", admin_label),
+        web.get("/admin/api/access", admin_access),
+        web.post("/admin/api/access", admin_access),
         web.post("/request-access", request_access),
         web.post("/request-status", request_status),
         web.get("/admin/api/requests", admin_requests),

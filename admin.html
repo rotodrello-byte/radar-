@@ -71,7 +71,13 @@
   .chart text{fill:var(--muted);font:11px Inter,"Segoe UI",system-ui,sans-serif}.chart line{stroke:rgba(255,255,255,.09)}
   .tip{position:absolute;top:-6px;transform:translate(-50%,-100%);background:#272b30;border-radius:7px;padding:5px 9px;font-size:12.5px;white-space:nowrap;pointer-events:none}
   table{border-collapse:collapse;margin-top:6px;font-size:12.5px}td,th{padding:3px 18px 3px 0;text-align:left;color:var(--muted)}td+td{font-variant-numeric:tabular-nums;color:var(--text)}
-  @media(max-width:560px){.ch{grid-template-columns:minmax(0,1fr) 36px}.ch>div{grid-column:1/-1}.ch select{grid-column:1}}
+  .acc{display:flex;gap:12px 20px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+  .acc-t{display:flex;align-items:baseline;gap:6px;flex:1;min-width:230px}.acc-t b{font-size:16px;font-weight:600}
+  .seg{display:flex;padding:3px;border-radius:10px;background:#101214;border:1px solid var(--line2)}
+  .seg button{border:0;background:transparent;color:var(--muted);padding:10px 16px;border-radius:7px}
+  .seg button.on{background:var(--accent);color:#1a1713;font-weight:600;cursor:default}.seg button:disabled{opacity:.6}
+  .seg button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  @media(max-width:560px){.seg{width:100%}.seg button{flex:1;padding:10px 6px}.ch{grid-template-columns:minmax(0,1fr) 36px}.ch>div{grid-column:1/-1}.ch select{grid-column:1}}
 </style>
 </head>
 <body>
@@ -94,6 +100,13 @@
       <div class="stat"><b id="s-testers">0</b><span class="muted">тестерів з доступом</span></div>
       <div class="stat"><b id="s-req">0</b><span class="muted">заявок чекає</span></div>
       <div class="stat"><b id="s-sup">0</b><span class="muted">відкритих звернень</span></div>
+    </div>
+
+    <div class="box acc" id="acc">
+      <div class="acc-t"><i class="on-dot" id="acc-dot"></i><div><b id="acc-h">Доступ до радара</b><div class="muted" id="acc-s">Завантажую…</div></div></div>
+      <div class="seg" role="group" aria-label="Хто може зайти на радар">
+        <button type="button" id="acc-open">Для всіх</button><button type="button" id="acc-closed">Тільки за ключем</button>
+      </div>
     </div>
 
     <nav class="tabs">
@@ -227,6 +240,7 @@ async function refresh() {
   $('s-req').textContent = d.pending_requests || 0;
   $('b-req').textContent = d.pending_requests || '';
   $('store').textContent = d.store && d.store.ready ? 'Сховище: ' + d.store.store : 'Сховище ще не готове: ' + ((d.store && d.store.err) || 'підключаюся…');
+  renderAccess(await api('/admin/api/access'));
   const s = await api('/admin/api/support');
   sups = s.items || [];
   $('s-sup').textContent = s.open || 0;
@@ -237,6 +251,27 @@ async function refresh() {
   if (tab === 'testers') renderTesters();
   if (tab === 'sup') renderSup();
 }
+
+/* ── хто може зайти ── */
+function renderAccess(d) {
+  if (typeof d.public !== 'boolean') return;
+  const p = d.public;
+  $('acc-dot').classList.toggle('live', p);
+  $('acc-h').textContent = p ? 'Радар відкритий для всіх' : 'Радар закритий';
+  $('acc-s').textContent = (p ? 'Заходить будь-хто за посиланням, без ключа.' : 'Заходять лише тестери з ключем. Решта бачить сторінку входу.') + (d.ts ? ' Змінено ' + fmt(d.ts) + '.' : '');
+  for (const [id, on] of [['acc-open', p], ['acc-closed', !p]]) { $(id).classList.toggle('on', on); $(id).setAttribute('aria-pressed', on); }
+}
+async function setAccess(pub) {
+  if ($(pub ? 'acc-open' : 'acc-closed').classList.contains('on')) return;
+  if (!confirm(pub ? 'Відкрити радар для всіх? Зайти зможе будь-хто, хто має посилання.' : 'Закрити радар? Усі, хто без ключа, за кілька секунд побачать сторінку входу. Тестери залишаться.')) return;
+  $('acc-open').disabled = $('acc-closed').disabled = true;
+  const x = await api('/admin/api/access', { public: pub });
+  $('acc-open').disabled = $('acc-closed').disabled = false;
+  say(x.ok ? (x.saved === false ? 'Змінено, але ще не збережено: після перезапуску сервера може повернутися старе.' : '') : (x.error || 'Не вдалося змінити доступ'));
+  if (x.ok) renderAccess(x);
+}
+$('acc-open').onclick = () => setAccess(true);
+$('acc-closed').onclick = () => setAccess(false);
 
 /* ── канали ── */
 const ROLES = [['main', 'Головний'], ['base', 'Основний'], ['extra', 'Додатковий'], ['help', 'Лише уточнює'], ['off', 'Вимкнено']];
